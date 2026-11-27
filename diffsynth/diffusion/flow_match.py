@@ -5,7 +5,7 @@ from typing_extensions import Literal
 
 class FlowMatchScheduler():
 
-    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo"] = "FLUX.1"):
+    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo", "MAGI-2"] = "FLUX.1"):
         self.set_timesteps_fn = {
             "FLUX.1": FlowMatchScheduler.set_timesteps_flux,
             "Wan": FlowMatchScheduler.set_timesteps_wan,
@@ -30,6 +30,7 @@ class FlowMatchScheduler():
             "SenseNova-U1": FlowMatchScheduler.set_timesteps_sensenova_u1,
             "YuE2": FlowMatchScheduler.set_timesteps_yue2,
             "Fibo": FlowMatchScheduler.set_timesteps_fibo,
+            "MAGI-2": FlowMatchScheduler.set_timesteps_magi2,
         }.get(template, FlowMatchScheduler.set_timesteps_flux)
         self.num_train_timesteps = 1000
 
@@ -423,6 +424,21 @@ class FlowMatchScheduler():
         num_train_timesteps = 1000
         sigmas = torch.linspace(denoising_strength, denoising_strength / num_inference_steps, num_inference_steps)
         timesteps = sigmas * num_train_timesteps
+        return sigmas, timesteps
+
+    @staticmethod
+    def set_timesteps_magi2(num_inference_steps=100, denoising_strength=1.0, shift=7.0):
+        num_train_timesteps = 1000
+        alphas = np.linspace(1, 1 / num_train_timesteps, num_train_timesteps)[::-1].copy()
+        train_sigmas = torch.from_numpy(1.0 - alphas).to(dtype=torch.float32)
+        sigma_min = train_sigmas[-1].item()
+        sigma_max = train_sigmas[0].item()
+        sigma_start = sigma_min + (sigma_max - sigma_min) * denoising_strength
+        sigmas = np.linspace(sigma_start, sigma_min, num_inference_steps + 1)[:-1]
+        sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)
+        # Timesteps are truncated to int from the float64 sigmas, before the float32 cast.
+        timesteps = torch.from_numpy(sigmas * num_train_timesteps).to(dtype=torch.int64)
+        sigmas = torch.from_numpy(sigmas.astype(np.float32))
         return sigmas, timesteps
 
     @staticmethod

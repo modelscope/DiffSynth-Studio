@@ -1,3 +1,5 @@
+import torch
+
 flux_general_vram_config = {
     "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",
     "torch.nn.Embedding": "diffsynth.core.vram.layers.AutoWrappedModule",
@@ -643,7 +645,112 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
         "transformers.models.qwen3_vl.modeling_qwen3_vl.Qwen3VLVisionPatchEmbed": "diffsynth.core.vram.layers.AutoWrappedModule",
         "transformers.models.qwen3_vl.modeling_qwen3_vl.Qwen3VLVisionRotaryEmbedding": "diffsynth.core.vram.layers.AutoWrappedModule",
     },
+    "diffsynth.models.magi2_text_encoder.Magi2TextEncoder": {
+        "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",
+        "torch.nn.Embedding": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.Conv1d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5RMSNorm": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5RMSNormGated": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5GatedDeltaNet": "diffsynth.configs.vram_management_module_maps.Magi2GatedDeltaNetModule",
+    },
+    "diffsynth.models.magi2_audio_vae.Magi2AudioVAE": {
+        "torch.nn.Conv1d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.ConvTranspose1d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.magi2_audio_vae.SnakeBeta": "diffsynth.core.vram.layers.AutoWrappedModule",
+    },
+    "diffsynth.models.magi2_turbo_vaed.Magi2TurboVAED": {
+        "torch.nn.Conv3d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.Conv2d": "diffsynth.core.vram.layers.AutoWrappedModule",
+    },
+    "diffsynth.models.magi2_refiner_dit.Magi2RefinerDiT": {
+        "torch.nn.Linear": "diffsynth.configs.vram_management_module_maps.Magi2AutoWrappedLinear",
+        "diffsynth.models.magi2_refiner_dit.BaseLinear": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.magi2_refiner_dit.NativeMoELinear": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.magi2_refiner_dit.MultiModalityRMSNorm": "diffsynth.configs.vram_management_module_maps.Magi2AutoWrappedModule",
+        "diffsynth.models.magi2_refiner_dit.ElementWiseFourierEmbed": "diffsynth.configs.vram_management_module_maps.Magi2BufferAwareNonRecurseModule",
+    },
+    "diffsynth.models.magi2_preview_dit.Magi2PreviewDiT": {
+        "torch.nn.Linear": "diffsynth.configs.vram_management_module_maps.Magi2AutoWrappedLinear",
+        "diffsynth.models.magi2_preview_dit.CustomGroupedLinear": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.magi2_preview_dit.MultiModalityRMSNorm": "diffsynth.configs.vram_management_module_maps.Magi2AutoWrappedModule",
+        "diffsynth.models.magi2_preview_dit.TransformerLayer": "diffsynth.core.vram.layers.AutoWrappedNonRecurseModule",
+        "diffsynth.models.magi2_preview_dit.Attention": "diffsynth.configs.vram_management_module_maps.Magi2BufferAwareNonRecurseModule",
+        "diffsynth.models.magi2_preview_dit.CoreMultiHeadMoE": "diffsynth.configs.vram_management_module_maps.Magi2BufferAwareNonRecurseModule",
+        "diffsynth.models.magi2_preview_dit.ElementWiseFourierEmbed": "diffsynth.configs.vram_management_module_maps.Magi2BufferAwareNonRecurseModule",
+    },
 }
+
+from diffsynth.core.vram.layers import AutoWrappedNonRecurseModule, AutoWrappedLinear, AutoWrappedModule
+
+
+class Magi2AutoWrappedModule(AutoWrappedModule):
+    # Same resident-dtype concern as Magi2AutoWrappedLinear: MultiModalityRMSNorm is
+    # fp32-initialised and PostAdapter casts its input to `norm.weight.dtype`. Align the
+    # resident parameter dtype with computation_dtype so streaming queries match compute.
+    def __init__(self, module, **kwargs):
+        super().__init__(module, **kwargs)
+        if self.disk_offload:
+            for param in module.parameters(recurse=False):
+                param.data = param.data.to(self.computation_dtype)
+
+
+class Magi2AutoWrappedLinear(AutoWrappedLinear):
+    # The preview adapters are initialised in fp32 and cast their input to
+    # `self.weight.dtype`. Under disk offload the resident weight stays meta at its init
+    # dtype, so streaming (vram_limit=0, weight never assigned) would feed fp32 input into
+    # a bf16 computation. Align the resident weight/bias dtype with computation_dtype.
+    def __init__(self, module, **kwargs):
+        super().__init__(module, **kwargs)
+        if self.disk_offload:
+            self.weight.data = self.weight.data.to(self.computation_dtype)
+            if self.bias is not None:
+                self.bias.data = self.bias.data.to(self.computation_dtype)
+
+
+class Magi2BufferAwareNonRecurseModule(AutoWrappedNonRecurseModule):
+    # The base NonRecurse wrapper only tracks bare parameters, so persistent buffers stay
+    # at their init value/device under disk offload. CoreMultiHeadMoE.router holds
+    # checkpoint-loaded expert_bias/expert_bias_ema (zero init would corrupt routing) and
+    # ElementWiseFourierEmbed holds rope.bands (CPU init would mismatch CUDA activations).
+    # Track the buffers that exist in the DiskMap as well; dotted names resolve via
+    # load_state_dict, and offload_to_disk skips them (getattr cannot traverse dots).
+    def __init__(self, module, **kwargs):
+        super().__init__(module, **kwargs)
+        if self.disk_offload:
+            self.required_params += [
+                name for name, _ in module.named_buffers()
+                if self.param_name(name) in self.disk_map
+            ]
+
+    def offload_to_disk(self, model):
+        for name in self.required_params:
+            if "." not in name:
+                getattr(self, name).to("meta")
+
+    def load_from_disk(self, torch_dtype, device, copy_module=False):
+        module = super().load_from_disk(torch_dtype, device, copy_module)
+        if self.disk_offload:
+            sd = {}
+            for name in self.required_params:
+                p = self.disk_map[self.param_name(name)]
+                if p.dtype == torch.float32:
+                    sd[name] = p.to(device=device)
+            if sd:
+                module.load_state_dict(sd, assign=True, strict=False)
+        return module
+
+
+class Magi2GatedDeltaNetModule(Magi2BufferAwareNonRecurseModule):
+    # Qwen3_5GatedDeltaNet.forward feeds self.conv1d.weight/bias straight into causal_conv1d_fn
+    # without calling conv1d.forward, so the conv1d disk wrapper never materializes its weight
+    # and the kernel reads meta tensors. Load that child weight before compute.
+    def forward(self, *args, **kwargs):
+        if self.disk_offload:
+            child = getattr(self.module, "conv1d", None)
+            if isinstance(child, AutoWrappedModule) and child.disk_offload:
+                child.load_from_disk(self.computation_dtype, self.computation_device)
+        return super().forward(*args, **kwargs)
+
 
 def QwenImageTextEncoder_Module_Map_Updater():
     current = VRAM_MANAGEMENT_MODULE_MAPS["diffsynth.models.qwen_image_text_encoder.QwenImageTextEncoder"]

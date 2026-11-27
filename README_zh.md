@@ -41,6 +41,8 @@
 
 > 目前本项目的开发人员有限，大部分工作由 [Artiprocher](https://github.com/Artiprocher) 和 [mi804](https://github.com/mi804) 负责，因此新功能的开发进展会比较缓慢，issue 的回复和解决速度有限，我们对此感到非常抱歉，请各位开发者理解。
 
+- **2026年11月25日** MAGI-2-preview 开源，欢迎加入视频生成模型家族！支持文生音视频、图生音视频、两阶段 1080p 精修生成和低显存推理能力。详情请参考[文档](/docs/zh/Model_Details/MAGI-2-preview.md)和[示例代码](/examples/magi2/)。
+
 - **2026年11月23日** **DiffSynth-Studio 现已支持统一多 GPU 并行推理，覆盖大部分框架内模型。**在硬件条件充裕的前提下，充分释放 GPU 的潜力！请参考[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Pipeline_Usage/Parallel_Inference.html)。
 
 - **2026年11月23日** 框架新增了 KV-Cache 压缩模块，目前支持的压缩方案包括 [EntroPack](https://github.com/modelscope/entropack)、SVD、Cholesky-QR，其中 EntroPack 的效果最好，可用于减少 KV-Cache 所占的显存，适用于 Qwen-Image-2.1、Qwen-Image-2.1-Turbo、Wan2.2-Animate-2-14B，详见[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Pipeline_Usage/KV_Cache_Compression.html)。
@@ -371,6 +373,7 @@ DiffSynth-Studio 作为基础的模型框架，为主流 Diffusion 模型重新�
     - Stable Diffusion XL：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/Stable-Diffusion-XL.html)、[样例代码](/examples/stable_diffusion_xl/)
     - Stable Diffusion：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/Stable-Diffusion.html)、[样例代码](/examples/stable_diffusion/)
 - 视频生成
+    - MAGI-2-preview：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/MAGI-2-preview.html)、[样例代码](/examples/magi2/)
     - MiniMax-H3：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/MiniMax-H3.html)、[样例代码](/examples/minimax_h3/)
     - LingBot-Video：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/LingBot-Video.html)、[样例代码](/examples/lingbot_video/)
     - LTX-2：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/LTX-2.html)、[样例代码](/examples/ltx2/)
@@ -624,6 +627,9 @@ https://github.com/Artiprocher/DiffSynth-Studio/assets/35051019/59fb2f7b-8de0-44
 
 | 基础架构 | 模型 ID | 推理 | 低显存推理 | 并行推理 | 全量训练 | 全量训练后验证 | LoRA 训练 | LoRA 训练后验证 |
 |-|-|-|-|-|-|-|-|-|
+| MAGI-2 | [sand-ai/MAGI-2-preview: T2AV](https://www.modelscope.cn/models/sand-ai/MAGI-2-preview) | [code](/examples/magi2/model_inference/MAGI-2-preview-T2AV.py) | [code](/examples/magi2/model_inference_low_vram/MAGI-2-preview-T2AV.py) | - | - | - | - | - |
+| MAGI-2 | [sand-ai/MAGI-2-preview: I2AV](https://www.modelscope.cn/models/sand-ai/MAGI-2-preview) | [code](/examples/magi2/model_inference/MAGI-2-preview-I2AV.py) | [code](/examples/magi2/model_inference_low_vram/MAGI-2-preview-I2AV.py) | - | - | - | - | - |
+| MAGI-2 | [sand-ai/MAGI-2-preview: T2AV-TwoStage](https://www.modelscope.cn/models/sand-ai/MAGI-2-preview) | [code](/examples/magi2/model_inference/MAGI-2-preview-T2AV-TwoStage.py) | [code](/examples/magi2/model_inference_low_vram/MAGI-2-preview-T2AV-TwoStage.py) | - | - | - | - | - |
 | MiniMax-H3-Image | [MiniMax/MiniMax-H3-Image](https://www.modelscope.cn/models/MiniMax/MiniMax-H3-Image) | [code](/examples/minimax_h3_image/model_inference/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_inference_parallel/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_training/full/MiniMax-H3-Image.sh) | [code](/examples/minimax_h3_image/model_training/validate_full/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_training/lora/MiniMax-H3-Image.sh) | [code](/examples/minimax_h3_image/model_training/validate_lora/MiniMax-H3-Image.py) |
 | MiniMax-H3-Image | [DiffSynth-Studio/MiniMax-H3-Image-EntroPack (AdaLN-pruned)](https://www.modelscope.cn/models/DiffSynth-Studio/MiniMax-H3-Image-EntroPack) | [code](/examples/minimax_h3_image/model_inference/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_inference_parallel/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_training/full/MiniMax-H3-Image-Pruned.sh) | [code](/examples/minimax_h3_image/model_training/validate_full/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_training/lora/MiniMax-H3-Image-Pruned.sh) | [code](/examples/minimax_h3_image/model_training/validate_lora/MiniMax-H3-Image-Pruned.py) |
 | MiniMax-H3-Image | [DiffSynth-Studio/MiniMax-H3-Image-EntroPack (EntroPack)](https://www.modelscope.cn/models/DiffSynth-Studio/MiniMax-H3-Image-EntroPack) | [code](/examples/minimax_h3_image/model_inference/MiniMax-H3-Image-Pruned-EntroPack.py) | [code](/examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image-Pruned-EntroPack.py) | [code](/examples/minimax_h3_image/model_inference_parallel/MiniMax-H3-Image-Pruned-EntroPack.py) | - | - | [code](/examples/minimax_h3_image/model_training/lora/MiniMax-H3-Image-EntroPack.sh) | [code](/examples/minimax_h3_image/model_training/validate_lora/MiniMax-H3-Image-EntroPack.py) |

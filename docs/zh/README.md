@@ -71,6 +71,7 @@ graph LR;
 * [FLUX.3](./Model_Details/FLUX.3.md)
 * [MOSS-Image](./Model_Details/MOSS-Image.md)
 * [Fibo 2.0](./Model_Details/Fibo.md)
+* [MAGI-2-preview](./Model_Details/MAGI-2-preview.md)
 
 ## Section 3: 训练框架
 
