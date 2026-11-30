@@ -17,6 +17,7 @@ from ..models.magi2_text_encoder import Magi2TextEncoder
 from ..models.magi2_turbo_vaed import Magi2TurboVAED
 from ..models.magi2_audio_vae import Magi2AudioVAE
 from ..models.wan_video_vae import WanVideoVAE38
+from ..utils.data.audio import resample_waveform
 
 
 class Magi2Pipeline(BasePipeline):
@@ -83,13 +84,18 @@ class Magi2Pipeline(BasePipeline):
         models = {name: getattr(self, name) for name in self.in_iteration_models}
         for progress_id, timestep in enumerate(progress_bar_cmd(self.scheduler.timesteps)):
             timestep = timestep.unsqueeze(0).to(device=self.device)
+            inputs_model = {
+                **inputs_shared,
+                "latents": inputs_shared["latents"].to(self.torch_dtype),
+                "audio_latents": inputs_shared["audio_latents"].to(self.torch_dtype),
+            }
             pred_posi = self.model_fn(
-                **inputs_posi, **inputs_shared, **models,
+                **inputs_posi, **inputs_model, **models,
                 timestep=timestep, progress_id=progress_id,
             )
             if video_cfg_scale != 1.0 or audio_cfg_scale != 1.0:
                 pred_nega = self.model_fn(
-                    **inputs_nega, **inputs_shared, **models,
+                    **inputs_nega, **inputs_model, **models,
                     timestep=timestep, progress_id=progress_id,
                 )
                 video_pred = pred_nega[0] + video_cfg_scale * (pred_posi[0] - pred_nega[0])
@@ -109,13 +115,17 @@ class Magi2Pipeline(BasePipeline):
         models = {name: getattr(self, name) for name in self.in_iteration_models_refiner}
         for progress_id, timestep in enumerate(progress_bar_cmd(self.scheduler_refiner.timesteps)):
             timestep = timestep.unsqueeze(0).to(device=self.device)
+            inputs_model = {
+                **inputs_shared,
+                "refiner_latents": inputs_shared["refiner_latents"].to(self.torch_dtype),
+            }
             pred_posi = self.model_fn_refiner(
-                **inputs_posi, **inputs_shared, **models,
+                **inputs_posi, **inputs_model, **models,
                 timestep=timestep, progress_id=progress_id,
             )
             if refiner_cfg_scale != 1.0:
                 pred_nega = self.model_fn_refiner(
-                    **inputs_nega, **inputs_shared, **models,
+                    **inputs_nega, **inputs_model, **models,
                     timestep=timestep, progress_id=progress_id,
                 )
                 video_pred = pred_nega + refiner_cfg_scale * (pred_posi - pred_nega)
@@ -126,16 +136,11 @@ class Magi2Pipeline(BasePipeline):
             )
         return inputs_shared
 
-    @staticmethod
-    def resample_audio_sinc(audio, time_stretching):
-        from scipy.signal import resample
-        return resample(audio, int(audio.shape[0] * time_stretching))
-
     def decode_audio(self, audio_latents):
-        waveform = self.audio_vae.decode(audio_latents.squeeze(0).T)
-        audio_np = waveform.squeeze(0).T.cpu().numpy()
-        audio_np = self.resample_audio_sinc(audio_np, 441 / 512)
-        return torch.from_numpy(np.ascontiguousarray(audio_np.T)).float()
+        # The audio VAE computes fp32 (computation_dtype=float32 in its ModelConfig).
+        waveform = self.audio_vae.decode(audio_latents.squeeze(0).T.to(torch.float32))
+        # 512 -> 441 matches the orig 441/512 time-stretch to 44.1kHz.
+        return resample_waveform(waveform.squeeze(0).float(), 512, 441).cpu()
 
     @torch.no_grad()
     def __call__(
@@ -658,7 +663,7 @@ class Magi2Unit_PromptEmbedder(PipelineUnit):
             max_length=self._MAX_LENGTH,
             truncation=True,
         ).to(device)
-        return pipe.text_encoder(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"])
+        return pipe.text_encoder(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"]).to(pipe.torch_dtype)
 
     def process(self, pipe: Magi2Pipeline, prompt):
         if prompt is None:
@@ -882,7 +887,8 @@ class Magi2Unit_PackedSequenceBuilder(PipelineUnit):
         na = audio_latents.shape[1]
         nt = prompt_embeds.shape[1]
         nv = t * h * w
-        device, dtype = latents.device, latents.dtype
+        # Coords stay fp32 (orig rope precision) regardless of latents dtype.
+        device, dtype = latents.device, torch.float32
         ref_nums = (
             self.ref_image_token_nums(ref_image_feat, ref_image_feat_len)
             if special_token_embeds is not None else []
@@ -950,7 +956,7 @@ def model_fn_magi2(
     special_token_embeds=None,
     **kwargs,
 ):
-    t = timestep.reshape(-1)[0].to(device=latents.device, dtype=latents.dtype) / 1000.0
+    t = timestep.reshape(-1)[0].to(device=latents.device, dtype=torch.float32) / 1000.0
     if prompt_embeds is not None and prompt_embeds.device != latents.device:
         prompt_embeds = prompt_embeds.to(latents.device)
     if ref_image_feat is not None and ref_image_feat.device != latents.device:
@@ -972,7 +978,8 @@ def model_fn_magi2(
         use_gradient_checkpointing=use_gradient_checkpointing,
         use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
     )
-    return Magi2Unit_PackedSequenceBuilder.unpack_output(output, packed)
+    video, audio = Magi2Unit_PackedSequenceBuilder.unpack_output(output, packed)
+    return video.float(), audio.float()
 
 
 class Magi2Unit_RefinerPreparer(PipelineUnit):
@@ -1203,7 +1210,7 @@ class Magi2Unit_RefinerSequenceBuilder(PipelineUnit):
         nv = t * h * w
         nt = prompt_embeds.shape[1]
         total = nv + nt
-        device, dtype = refiner_latents.device, refiner_latents.dtype
+        device, dtype = refiner_latents.device, torch.float32
         coords_mapping = torch.cat(
             [
                 Magi2Unit_PackedSequenceBuilder.get_coords((t, h, w), (t, h, w), device=device, dtype=dtype),
@@ -1268,4 +1275,4 @@ def model_fn_magi2_refiner(
     video = rearrange(
         output[:nv, : refiner_packed["video_channel"]], "(t h w) c -> c t h w", t=t, h=h, w=w
     ).unsqueeze(0)
-    return video
+    return video.float()

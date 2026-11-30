@@ -61,23 +61,35 @@ class Magi2TextEncoder(torch.nn.Module):
                 "partial_rotary_factor": 0.25
             }
         })
-        config._attn_implementation = "sdpa"
         self.model = Qwen3_5TextModel(config)
         self.config = config
+
+    def _ensure_fp32_rope(self):
+        # .to(bf16) casts the inv_freq buffer and shifts rope angles; rebuild it in fp32.
+        rotary = self.model.rotary_emb
+        if rotary.inv_freq.dtype == torch.float32:
+            return
+        from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+        init_fn = rotary.compute_default_rope_parameters if rotary.rope_type == "default" else ROPE_INIT_FUNCTIONS[rotary.rope_type]
+        inv_freq, rotary.attention_scaling = init_fn(self.config, rotary.inv_freq.device)
+        rotary.inv_freq = inv_freq
+        rotary.original_inv_freq = inv_freq.clone()
+
+    def _prepare_conv1d(self):
+        # Qwen3.5 reads `conv1d.weight` directly instead of calling the module, so its
+        # VRAM wrapper never gets a forward call to trigger lazy loading.
+        for layer in self.model.layers:
+            conv1d = getattr(getattr(layer, "linear_attn", None), "conv1d", None)
+            if conv1d is not None and hasattr(conv1d, "preparing"):
+                conv1d.preparing()
 
     def forward(
         self,
         input_ids: torch.LongTensor = None,
         attention_mask: Optional[torch.Tensor] = None,
     ):
-        # from_pretrained keeps this buffer fp32; .to(bf16) would otherwise cast it and shift rope angles
-        rotary = self.model.rotary_emb
-        if rotary.inv_freq.dtype != torch.float32:
-            from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
-            init_fn = rotary.compute_default_rope_parameters if rotary.rope_type == "default" else ROPE_INIT_FUNCTIONS[rotary.rope_type]
-            inv_freq, rotary.attention_scaling = init_fn(self.config, rotary.inv_freq.device)
-            rotary.inv_freq = inv_freq
-            rotary.original_inv_freq = inv_freq.clone()
+        self._ensure_fp32_rope()
+        self._prepare_conv1d()
         outputs = self.model(
             input_ids=input_ids,
             attention_mask=attention_mask,

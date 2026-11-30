@@ -1,7 +1,6 @@
-import torch, imageio
-import numpy as np
-import soundfile as sf
+import torch
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
+from diffsynth.utils.data.audio_video import write_video_audio
 
 vram_config = {
     "offload_dtype": "disk", "offload_device": "disk",
@@ -9,8 +8,6 @@ vram_config = {
     "preparing_dtype": torch.bfloat16, "preparing_device": "cuda",
     "computation_dtype": torch.bfloat16, "computation_device": "cuda",
 }
-# The audio VAE decodes fp32 audio latents; keep it in fp32 to match the pipeline.
-vram_config_fp32 = {**vram_config, "preparing_dtype": torch.float32, "computation_dtype": torch.float32}
 pipe = Magi2Pipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
     device="cuda",
@@ -18,11 +15,10 @@ pipe = Magi2Pipeline.from_pretrained(
         ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="preview/model-*.safetensors", **vram_config),
         ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="text_encoder/model*.safetensors", **vram_config),
         ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="turbo_vae/turbo_vae.safetensors", **vram_config),
-        ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="stable-audio-open-1.0/model.safetensors", **vram_config_fp32),
+        ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="stable-audio-open-1.0/model.safetensors", computation_dtype=torch.float32),
     ],
     vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 16,
 )
 prompt = open("../MAGI-2-preview/assets/sample_000.txt").read().strip()
 video, audio, fps = pipe(prompt=prompt, height=512, width=896, seed=42, num_inference_steps=100)
-imageio.mimwrite("video_MAGI-2-preview-T2AV.mp4", [np.array(frame) for frame in video], fps=fps, quality=8)
-sf.write("audio_MAGI-2-preview-T2AV.wav", audio.T.numpy(), 44100)
+write_video_audio(video, audio, "video_MAGI-2-preview-T2AV.mp4", fps=fps, audio_sample_rate=44100, video_quality=8)

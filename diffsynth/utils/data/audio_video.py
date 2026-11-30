@@ -132,7 +132,7 @@ def write_video_audio(
 
     width, height = video[0].size
     container = av.open(output_path, mode="w")
-    stream = container.add_stream("libx264", rate=int(fps), options=video_options)
+    stream = container.add_stream("libx264", rate=Fraction(fps).limit_denominator(10000), options=video_options)
     stream.width = width
     stream.height = height
     stream.pix_fmt = "yuv420p"

@@ -323,7 +323,10 @@ class ElementWiseFourierEmbed(nn.Module):
         centers[:, 0] = 0
         coords_xyz = coords_xyz - centers
 
-        proj = coords_xyz.unsqueeze(-1) * scales.unsqueeze(-1) * self.bands
+        # Recompute fp32 bands per forward (MiniMaxH3Rope style): the stored buffer
+        # may be meta/bf16/CPU under VRAM offload, but rope angles must stay exact.
+        bands = (self.bands if self.learnable else self.get_default_bands()).to(device=coords.device, dtype=torch.float32)
+        proj = coords_xyz.unsqueeze(-1) * scales.unsqueeze(-1) * bands
 
         sin_proj = proj.sin()
         cos_proj = proj.cos()
@@ -1031,8 +1034,10 @@ class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
         self.W_up = nn.Parameter(torch.empty(self.flatten_num_experts, self.d_head, self.d_expert, dtype=config.params_dtype))
         self.W_down = nn.Parameter(torch.empty(self.flatten_num_experts, self.d_expert, self.d_head, dtype=config.params_dtype))
         self.router = nn.Module()
-        self.router.register_buffer("expert_bias", torch.zeros(self.flatten_num_experts, dtype=torch.float32))
-        self.router.register_buffer("expert_bias_ema", torch.zeros(self.flatten_num_experts, dtype=torch.float32))
+        # Parameters (not buffers) so VRAM wrappers track them like any other weight;
+        # they are EMA statistics, never trained by gradient.
+        self.router.expert_bias = nn.Parameter(torch.zeros(self.flatten_num_experts, dtype=torch.float32), requires_grad=False)
+        self.router.expert_bias_ema = nn.Parameter(torch.zeros(self.flatten_num_experts, dtype=torch.float32), requires_grad=False)
 
     def _route(self, x_heads: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         num_heads = x_heads.size(1)
@@ -1268,7 +1273,7 @@ class PreAdapter(nn.Module):
                 0,
                 text_idx,
                 self.text_embedder(
-                    x.index_select(0, text_idx)[:, : self.config.text_in_channels].to(self.text_embedder.weight.dtype)
+                    x.index_select(0, text_idx)[:, : self.config.text_in_channels]
                 ).to(torch.float32),
             )
         if audio_idx.numel() > 0:
@@ -1276,7 +1281,7 @@ class PreAdapter(nn.Module):
                 0,
                 audio_idx,
                 self.audio_embedder(
-                    x.index_select(0, audio_idx)[:, : self.config.audio_in_channels].to(self.audio_embedder.weight.dtype)
+                    x.index_select(0, audio_idx)[:, : self.config.audio_in_channels]
                 ).to(torch.float32),
             )
         if video_idx.numel() > 0:
@@ -1284,7 +1289,7 @@ class PreAdapter(nn.Module):
                 0,
                 video_idx,
                 self.video_embedder(
-                    x.index_select(0, video_idx)[:, : self.config.video_in_channels].to(self.video_embedder.weight.dtype)
+                    x.index_select(0, video_idx)[:, : self.config.video_in_channels]
                 ).to(torch.float32),
             )
         return output_x, rope
@@ -1304,11 +1309,11 @@ class PostAdapter(nn.Module):
     def forward(self, x: torch.Tensor, video_idx: torch.Tensor, audio_idx: torch.Tensor) -> torch.Tensor:
         x_out = torch.zeros(x.shape[0], self.final_out_dim, device=x.device, dtype=torch.float32)
         if video_idx.numel() > 0:
-            x_video = self.final_norm_video(x.index_select(0, video_idx).to(self.final_norm_video.weight.dtype))
+            x_video = self.final_norm_video(x.index_select(0, video_idx))
             x_video = self.final_linear_video(x_video).to(torch.float32)
             x_out[:, : self.config.video_in_channels].index_copy_(0, video_idx, x_video)
         if audio_idx.numel() > 0:
-            x_audio = self.final_norm_audio(x.index_select(0, audio_idx).to(self.final_norm_audio.weight.dtype))
+            x_audio = self.final_norm_audio(x.index_select(0, audio_idx))
             x_audio = self.final_linear_audio(x_audio).to(torch.float32)
             x_out[:, : self.config.audio_in_channels].index_copy_(0, audio_idx, x_audio)
         return x_out

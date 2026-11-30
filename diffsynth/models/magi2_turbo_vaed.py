@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import json
 import os
 from typing import Optional, Tuple, Union
 
@@ -608,34 +607,3 @@ class Magi2TurboVAED(nn.Module):
         if z.device != device:
             z = z.to(device)
         return self._sliding_window_decode(z, output_offload=output_offload)
-
-
-def get_turbo_vaed(config_path, ckpt_path, device="cuda", weight_dtype=torch.float32) -> Magi2TurboVAED:
-    with open(config_path, "r", encoding="utf-8") as f:
-        config = json.load(f)
-    student = Magi2TurboVAED(**config)
-    ckpt = torch.load(ckpt_path, map_location="cpu")
-    if "ema_state_dict" in ckpt:
-        state_dict = ckpt["ema_state_dict"]
-    elif "state_dict" in ckpt:
-        state_dict = ckpt["state_dict"]
-    else:
-        state_dict = ckpt
-    new_state_dict = {}
-    for key, value in state_dict.items():
-        if key.startswith("module."):
-            new_state_dict[key[7:]] = value
-        else:
-            new_state_dict[key] = value
-    state_dict = new_state_dict
-
-    missing, unexpected = student.load_state_dict(state_dict, strict=False)
-    if len(missing) > 0:
-        sample_key = next(iter(state_dict.keys()))
-        if not sample_key.startswith("decoder.") and not sample_key.startswith("encoder."):
-            print("Attempting to load state_dict directly into student.decoder...")
-            student.decoder.load_state_dict(state_dict, strict=False)
-    student = student.to(device, dtype=weight_dtype)
-    student.eval()
-    student.requires_grad_(False)
-    return student

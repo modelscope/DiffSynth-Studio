@@ -1,7 +1,6 @@
-import torch, imageio
-import numpy as np
-import soundfile as sf
+import torch
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
+from diffsynth.utils.data.audio_video import write_video_audio
 
 pipe = Magi2Pipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
@@ -10,11 +9,10 @@ pipe = Magi2Pipeline.from_pretrained(
         ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="preview/model-*.safetensors"),
         ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="text_encoder/model*.safetensors"),
         ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="turbo_vae/turbo_vae.safetensors"),
-        ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="stable-audio-open-1.0/model.safetensors"),
+        ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="stable-audio-open-1.0/model.safetensors", computation_dtype=torch.float32),
         ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="vae/Wan2.2_VAE.pth"),
     ],
 )
 prompt = open("../MAGI-2-preview/assets/sample_000.txt").read().strip()
 video, audio, fps = pipe(prompt=prompt, input_image="../MAGI-2-preview/assets/sample_000.jpeg", height=512, width=896, seed=42, num_inference_steps=100)
-imageio.mimwrite("video_MAGI-2-preview-I2AV.mp4", [np.array(frame) for frame in video], fps=fps, quality=8)
-sf.write("audio_MAGI-2-preview-I2AV.wav", audio.T.numpy(), 44100)
+write_video_audio(video, audio, "video_MAGI-2-preview-I2AV.mp4", fps=fps, audio_sample_rate=44100, video_quality=8)

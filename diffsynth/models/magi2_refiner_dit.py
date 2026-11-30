@@ -345,7 +345,10 @@ class ElementWiseFourierEmbed(nn.Module):
         centers[:, 0] = 0
         coords_xyz = coords_xyz - centers
 
-        proj = coords_xyz.unsqueeze(-1) * scales.unsqueeze(-1) * self.bands
+        # Recompute fp32 bands per forward (MiniMaxH3Rope style): the stored buffer
+        # may be meta/bf16/CPU under VRAM offload, but rope angles must stay exact.
+        bands = (self.bands if self.learnable else self.get_default_bands()).to(device=coords.device, dtype=torch.float32)
+        proj = coords_xyz.unsqueeze(-1) * scales.unsqueeze(-1) * bands
 
         sin_proj = proj.sin()
         cos_proj = proj.cos()
@@ -706,13 +709,13 @@ class Adapter(torch.nn.Module):
         rope = self.rope(coords_mapping)
         output_x = torch.zeros(x.shape[0], self.config.hidden_size, device=x.device, dtype=x.dtype)
         output_x[text_mask] = self.text_embedder(
-            x[text_mask, : self.config.text_in_channels].to(self.text_embedder.weight.dtype),
+            x[text_mask, : self.config.text_in_channels],
         ).to(output_x.dtype)
         output_x[audio_mask] = self.audio_embedder(
-            x[audio_mask, : self.config.audio_in_channels].to(self.audio_embedder.weight.dtype),
+            x[audio_mask, : self.config.audio_in_channels],
         ).to(output_x.dtype)
         output_x[video_mask] = self.video_embedder(
-            x[video_mask, : self.config.video_in_channels].to(self.video_embedder.weight.dtype),
+            x[video_mask, : self.config.video_in_channels],
         ).to(output_x.dtype)
         return output_x, rope
 
@@ -831,10 +834,10 @@ class PostAdapter(torch.nn.Module):
         self.final_linear_audio = nn.Linear(config.hidden_size, config.audio_in_channels, bias=False, dtype=torch.float32)
 
     def forward(self, x: torch.Tensor, video_mask: torch.Tensor, audio_mask: torch.Tensor) -> torch.Tensor:
-        x_video = x[video_mask].to(self.final_norm_video.weight.dtype)
+        x_video = x[video_mask]
         x_video = self.final_norm_video(x_video)
         x_video = self.final_linear_video(x_video)
-        x_audio = x[audio_mask].to(self.final_norm_audio.weight.dtype)
+        x_audio = x[audio_mask]
         x_audio = self.final_norm_audio(x_audio)
         x_audio = self.final_linear_audio(x_audio)
         x_out = torch.zeros(x.shape[0], max(self.config.video_in_channels, self.config.audio_in_channels), device=x.device, dtype=x.dtype)
