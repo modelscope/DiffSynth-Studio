@@ -1,5 +1,7 @@
+import os
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
+from functools import wraps
 from typing import Callable, List, Optional, Tuple
 
 import torch
@@ -10,18 +12,26 @@ from torch.nn import Parameter
 from torch.nn.attention.flex_attention import BlockMask
 
 from ..core.attention import attention_forward
+from ..core.attention.attention import local_attention_forward
+from ..core.distributed.sp_hooks import SequenceParallelScope
+from ..core.distributed.sp_state import current_sequence_parallel_state
 from ..core.gradient import gradient_checkpoint_forward
+from .magi2_block_window import block_window_attn_fwd, build_block_window_tables, merge_window_intervals
 
 try:
     from magi_attention.api import flex_flash_attn_func as _magi_ffa
-    from flash_attn.layers.rotary import apply_rotary_emb as _fa_rotary
-    from flash_attn_interface import flash_attn_func as _fa3_func
-    _REFINER_ORIG_KERNELS = True
 except Exception:
     _magi_ffa = None
+try:
+    from flash_attn.layers.rotary import apply_rotary_emb as _fa_rotary
+except Exception:
     _fa_rotary = None
+try:
+    from flash_attn_interface import flash_attn_func as _fa3_func
+except Exception:
     _fa3_func = None
-    _REFINER_ORIG_KERNELS = False
+_REFINER_ORIG_KERNELS = _magi_ffa is not None and _fa_rotary is not None and _fa3_func is not None
+_TRITON_WINDOW_FAILED = False
 
 
 class MLPActivationType(Enum):
@@ -396,37 +406,13 @@ def _build_local_attn_block_mask(local_attn_handler, seq_len: int, device: torch
     max_kv = max(int(kv_num_blocks.max().item()), 1)
     kv_indices = torch.argsort(cand.to(torch.int8), dim=-1, descending=True, stable=True)[:, :max_kv].to(torch.int32)
 
-    uniq_q, group_ids = torch.unique(q_ranges, dim=0, return_inverse=True)
-    uniq_q_cpu = uniq_q.cpu().tolist()
-    k_ranges_cpu = k_ranges.cpu().tolist()
-    group_ids_cpu = group_ids.cpu().tolist()
-    grouped_k = [[] for _ in range(len(uniq_q_cpu))]
-    for g, (ks, ke) in zip(group_ids_cpu, k_ranges_cpu):
-        grouped_k[g].append((ks, ke))
-    merged = []
-    for intervals in grouped_k:
-        intervals.sort()
-        cur = []
-        for ks, ke in intervals:
-            if cur and ks <= cur[-1][1]:
-                cur[-1][1] = max(cur[-1][1], ke)
-            else:
-                cur.append([ks, ke])
-        merged.append(cur)
-    max_intervals = max((len(m) for m in merged), default=0)
-    merged.append([])
-    merged_starts = torch.zeros(len(merged), max_intervals, dtype=torch.int64, device=device)
-    merged_ends = torch.zeros(len(merged), max_intervals, dtype=torch.int64, device=device)
-    for g, intervals in enumerate(merged):
-        for j, (ks, ke) in enumerate(intervals):
-            merged_starts[g, j] = ks
-            merged_ends[g, j] = ke
+    uniq_q, merged_starts, merged_ends, max_intervals, _merged = merge_window_intervals(local_attn_handler, device)
 
     token_idx = torch.arange(seq_len, device=device)
     g = torch.searchsorted(uniq_q[:, 0].contiguous(), token_idx, right=True) - 1
     g = g.clamp(min=0)
     covered = (token_idx >= uniq_q[g, 0]) & (token_idx < uniq_q[g, 1])
-    q_group = torch.where(covered, g, torch.full_like(g, len(merged) - 1))
+    q_group = torch.where(covered, g, torch.full_like(g, uniq_q.shape[0]))
 
     # flex_attention mask_mod must be elementwise: one 1-D table per interval slot.
     tok_starts = merged_starts[q_group]
@@ -533,6 +519,7 @@ class Attention(torch.nn.Module):
         local_attn_handler: FFAHandler,
         modality_dispatcher: ModalityDispatcher,
     ) -> torch.Tensor:
+        global _TRITON_WINDOW_FAILED
         hidden_states = self.pre_norm(hidden_states, modality_dispatcher=modality_dispatcher).to(torch.bfloat16)
         qkv: torch.Tensor = self.linear_qkv(hidden_states, modality_dispatcher=modality_dispatcher).to(torch.float32)
         q, k, v = torch.split(qkv, [self.q_size, self.kv_size, self.kv_size], dim=1)
@@ -551,7 +538,10 @@ class Attention(torch.nn.Module):
         v = ModalityDispatcher.inv_permute(v, inv_permute_mapping).unsqueeze(0)
 
         sin_emb, cos_emb = rope.tensor_split(2, -1)
-        if _REFINER_ORIG_KERNELS:
+        mode = os.environ.get("MAGI2_REFINER_ATTENTION", "auto").strip().lower()
+        if mode in ("ffa", "fa3") and not _REFINER_ORIG_KERNELS:
+            raise RuntimeError(f"MAGI2_REFINER_ATTENTION={mode} requires magi_attention, flash_attn and flash_attn_interface")
+        if mode in ("ffa", "fa3"):
             q = _fa_rotary(q, cos_emb, sin_emb)
             k = _fa_rotary(k, cos_emb, sin_emb)
         else:
@@ -559,7 +549,8 @@ class Attention(torch.nn.Module):
             k = apply_rotary_emb_torch(k, cos_emb, sin_emb)
 
         q, k, v = q.to(torch.bfloat16), k.to(torch.bfloat16), v.to(torch.bfloat16)
-        if _REFINER_ORIG_KERNELS:
+        num_groups = self.config.num_heads_q // self.config.num_heads_kv
+        if mode in ("ffa", "fa3"):
             if self.config.use_local_attn:
                 ffa_out = _magi_ffa(
                     q.squeeze(0), k.squeeze(0), v.squeeze(0),
@@ -575,20 +566,49 @@ class Attention(torch.nn.Module):
                 fa_out = _fa3_func(q, k, v)
                 self_attn_out = fa_out[0] if isinstance(fa_out, tuple) else fa_out
         elif self.config.use_local_attn:
-            cache_key = (q.shape[1], q.device)
-            if getattr(local_attn_handler, "_block_mask_cache_key", None) != cache_key:
-                local_attn_handler._block_mask = _build_local_attn_block_mask(local_attn_handler, q.shape[1], q.device)
-                local_attn_handler._block_mask_cache_key = cache_key
-            num_groups = self.config.num_heads_q // self.config.num_heads_kv
-            if num_groups > 1:
-                k = k.repeat_interleave(num_groups, dim=2)
-                v = v.repeat_interleave(num_groups, dim=2)
-            self_attn_out = attention_forward(
-                q, k, v,
-                q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
-                attn_mask=local_attn_handler._block_mask,
-                use_flex=True,
-            )
+            def _flex_local(qq, kk, vv):
+                cache_key = (qq.shape[1], qq.device)
+                if getattr(local_attn_handler, "_block_mask_cache_key", None) != cache_key:
+                    local_attn_handler._block_mask = _build_local_attn_block_mask(local_attn_handler, qq.shape[1], qq.device)
+                    local_attn_handler._block_mask_cache_key = cache_key
+                kkk, vvv = kk, vv
+                if num_groups > 1:
+                    kkk = kk.repeat_interleave(num_groups, dim=2)
+                    vvv = vv.repeat_interleave(num_groups, dim=2)
+                return local_attention_forward(
+                    qq, kkk, vvv,
+                    q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
+                    attn_mask=local_attn_handler._block_mask,
+                    use_flex=True,
+                )
+
+            def _local_window(qq, kk, vv, *patterns, **kw):
+                global _TRITON_WINDOW_FAILED
+                if mode in ("auto", "triton") and not _TRITON_WINDOW_FAILED:
+                    try:
+                        cache_key = (qq.shape[1], qq.device)
+                        if getattr(local_attn_handler, "_window_tables_cache_key", None) != cache_key:
+                            local_attn_handler._window_tables = build_block_window_tables(local_attn_handler, qq.shape[1], qq.device)
+                            local_attn_handler._window_tables_cache_key = cache_key
+                        return block_window_attn_fwd(
+                            qq.squeeze(0), kk.squeeze(0), vv.squeeze(0),
+                            local_attn_handler._window_tables, num_kv_groups=num_groups,
+                        ).unsqueeze(0)
+                    except Exception:
+                        if mode == "triton":
+                            raise
+                        _TRITON_WINDOW_FAILED = True
+                return _flex_local(qq, kk, vv)
+
+            state = current_sequence_parallel_state()
+            if state is not None and state.attention_parallel:
+                self_attn_out = state.backend.forward(
+                    q, k, v, local_attention=_local_window,
+                    q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
+                    cu_seqlens=getattr(varlen_handler, "cu_seqlens_q", None),
+                )
+            else:
+                self_attn_out = _local_window(q, k, v)
         else:
             self_attn_out = attention_forward(
                 q, k, v,
@@ -907,3 +927,34 @@ class Magi2RefinerDiT(torch.nn.Module):
         x = ModalityDispatcher.inv_permute(x, inv_permute_mapping)
         x_out = self.post_adapter(x, video_mask, audio_mask)
         return x_out
+
+
+def _install_magi2_refiner_sp(model, parallel_config):
+    """Model-forward SP scope over the block-scan ordered token stream; window
+    tables stay global and the kernel sees the full sequence after exchange."""
+    from ..core.distributed.context import parallel_context
+    if parallel_config is None or not parallel_config.sequence_enabled or parallel_context.get_sequence_group() is None:
+        return
+    orig_forward = model.forward
+
+    @wraps(orig_forward)
+    def forward(x, coords_mapping, modality_mapping, varlen_handler, local_attn_handler,
+                use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
+        scope = SequenceParallelScope(parallel_config.sequence.backend)
+        if not scope.open({"x": x.shape[0]}):
+            return orig_forward(x, coords_mapping, modality_mapping, varlen_handler, local_attn_handler,
+                                use_gradient_checkpointing, use_gradient_checkpointing_offload)
+        try:
+            x = scope.shard("x", x, 0)
+            coords_mapping = scope.shard("x", coords_mapping, 0)
+            modality_mapping = scope.shard("x", modality_mapping, 0)
+            out = orig_forward(x, coords_mapping, modality_mapping, varlen_handler, local_attn_handler,
+                               use_gradient_checkpointing, use_gradient_checkpointing_offload)
+            return scope.gather("x", out, 0)
+        finally:
+            scope.close()
+
+    model.forward = forward
+
+
+Magi2RefinerDiT._install_sequence_parallel = staticmethod(_install_magi2_refiner_sp)

@@ -91,9 +91,21 @@ class UlyssesBackend:
             q = q[:, :-query_padding]
         if key_padding:
             k, v = k[:, :-key_padding], v[:, :-key_padding]
+        # Packed varlen streams: keep the original global segment boundaries and
+        # exclude SP padding from the local kernel, then restore padded rows.
+        cu_seqlens = attn_kwargs.get("cu_seqlens")
+        varlen_padding = 0
+        if cu_seqlens is not None:
+            real = int(cu_seqlens[-1])
+            if q.shape[1] > real:
+                varlen_padding = q.shape[1] - real
+                q = q[:, :real]
+                k, v = k[:, :real], v[:, :real]
 
         out = local_attention(q, k, v, required, required, required, required, **attn_kwargs)
 
+        if varlen_padding:
+            out = torch.cat((out, out.new_zeros(out.shape[0], varlen_padding, *out.shape[2:])), dim=1)
         if query_padding:
             out = torch.cat((out, out.new_zeros(out.shape[0], query_padding, *out.shape[2:])), dim=1)
         out = all_to_all_4d(out, scatter_dim=1, gather_dim=2, group=parallel_context.get_sequence_group())

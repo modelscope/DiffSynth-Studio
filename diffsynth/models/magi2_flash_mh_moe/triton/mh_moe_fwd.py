@@ -222,9 +222,15 @@ def _scatter_back(
 
 def _select_block_config() -> tuple[int, int, int, int, int]:
     """(BLOCK_T, BLOCK_DH, BLOCK_DE, NUM_STAGES, NUM_WARPS) for d_head=256."""
+    import os
+    override = os.environ.get("MAGI2_MOE_BLOCK_CONFIG")
+    if override:
+        return tuple(int(x) for x in override.split(","))
     major, _ = torch.cuda.get_device_capability()
     if major >= 10:  # Blackwell
         return (128, 64, 32, 2, 8)
+    if major == 8:  # Ampere / PPU (sm80-reported)
+        return (128, 64, 32, 2, 4)
     return (128, 64, 32, 2, 8)  # Hopper
 
 

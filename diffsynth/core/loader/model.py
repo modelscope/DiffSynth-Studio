@@ -16,13 +16,19 @@ def is_deepspeed_zero3_enabled():
     return _is_deepspeed_zero3_enabled()
 
 
-def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, device="cpu", state_dict_converter=None, use_disk_map=False, module_map=None, vram_config=None, vram_limit=None, state_dict=None, quantize=None, fsdp=False):
+def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, device="cpu", state_dict_converter=None, use_disk_map=False, module_map=None, vram_config=None, vram_limit=None, state_dict=None, quantize=None, fsdp=False, parallel_config=None):
     config = {} if config is None else config
     with ExitStack() as stack:
         for init_context in get_init_context(torch_dtype=torch_dtype, device=device):
             stack.enter_context(init_context)
         model = model_class(**config)
+    from ..distributed.ep import install_expert_parallel, shard_state_dict_for_expert_parallel
+    install_expert_parallel(model, parallel_config)
+    if quantize is not None and parallel_config is not None and parallel_config.expert_enabled:
+        raise ValueError("expert parallelism cannot be combined with quantization")
     if fsdp:
+        if parallel_config is not None and parallel_config.expert_enabled:
+            raise ValueError("expert parallelism cannot be combined with FSDP2 on the same model")
         return _load_model_fsdp2(model, path, torch_dtype, state_dict_converter, use_disk_map, state_dict, device)
     # What is `module_map`?
     # This is a module mapping table for VRAM management.
@@ -35,6 +41,11 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             if state_dict is None: state_dict = DiskMap(path, device, torch_dtype=dtype)
             if state_dict_converter is not None:
                 state_dict = state_dict_converter(state_dict)
+                state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
+            elif parallel_config is not None and parallel_config.expert_enabled:
+                state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
+                if not isinstance(state_dict, dict):
+                    state_dict = {i: state_dict[i] for i in state_dict}
             else:
                 state_dict = {i: state_dict[i] for i in state_dict}
             model.load_state_dict(state_dict, assign=True)
@@ -66,6 +77,7 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             if quantize.load_prequantized:
                 model = quantize.prepare_for_prequantized_load(model, compute_dtype=computation_dtype)
                 state_dict = quantize.unflatten_state_dict(state_dict, load_metadata_from_safetensors(path))
+            state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
 
             model.load_state_dict(state_dict, assign=True)
             state_dict = None
@@ -92,6 +104,7 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             state_dict = state_dict_converter(state_dict)
         else:
             state_dict = {i: state_dict[i] for i in state_dict}
+        state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
 
         if quantize.load_prequantized:
             model = quantize.prepare_for_prequantized_load(model, compute_dtype=torch_dtype or torch.bfloat16)
@@ -108,7 +121,7 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
         # avoiding the need to load all parameters in the file.
         if state_dict is not None:
             pass
-        elif use_disk_map:
+        elif use_disk_map or (parallel_config is not None and parallel_config.expert_enabled):
             state_dict = DiskMap(path, device, torch_dtype=torch_dtype)
         else:
             state_dict = load_state_dict(path, torch_dtype, device)
@@ -117,6 +130,11 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
         # and we need to convert the state dict into the appropriate format.
         if state_dict_converter is not None:
             state_dict = state_dict_converter(state_dict)
+            state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
+        elif parallel_config is not None and parallel_config.expert_enabled:
+            state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
+            if not isinstance(state_dict, dict):
+                state_dict = {i: state_dict[i] for i in state_dict}
         else:
             state_dict = {i: state_dict[i] for i in state_dict}
         # Why does DeepSpeed ZeRO Stage 3 need to be handled separately?

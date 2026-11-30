@@ -369,6 +369,42 @@ class SequenceParallelStack:
         return type(output)(*gathered) if hasattr(output, "_fields") else type(output)(gathered)
 
 
+class SequenceParallelScope:
+    """Manual SP scope for models whose forward cannot use block hooks (e.g. a
+    global non-tensor dispatcher rebuilt per rank). open/shard/gather/close
+    mirror SequenceParallelStack's padding and state handling."""
+
+    def __init__(self, backend="ulysses"):
+        self.backend = SEQUENCE_PARALLEL_BACKENDS[backend]()
+        self._state = None
+
+    def open(self, lengths: dict[str, int]) -> bool:
+        if SequenceParallelState.is_disabled() or parallel_context.get_sequence_group() is None:
+            return False
+        sp_size = parallel_context.get_sequence_world_size()
+        local_lengths, paddings = {}, {}
+        for name, length in lengths.items():
+            paddings[name] = (-length) % sp_size
+            local_lengths[name] = (length + paddings[name]) // sp_size
+        self._state = SequenceParallelState.set_state(self.backend, local_lengths, paddings, 0)
+        return True
+
+    def shard(self, name: str, tensor: torch.Tensor, dim: int) -> torch.Tensor:
+        padding = self._state.paddings[name]
+        local = self._state.local_lengths[name]
+        tensor = SequenceParallelStack._pad(tensor, dim, padding)
+        return tensor.narrow(dim, parallel_context.get_sequence_rank() * local, local)
+
+    def gather(self, name: str, tensor: torch.Tensor, dim: int) -> torch.Tensor:
+        tensor = all_gather_sequence(tensor, dim=dim, group=parallel_context.get_sequence_group())
+        return tensor.narrow(dim, 0, tensor.shape[dim] - self._state.paddings[name])
+
+    def close(self):
+        if self._state is not None:
+            SequenceParallelState.deactivate()
+            self._state = None
+
+
 def _declared_class(module):
     """The class declaring the sequence-parallel recipe, searching the MRO and unwrapping wrappers."""
     for base in type(module).__mro__:

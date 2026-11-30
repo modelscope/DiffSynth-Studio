@@ -13,6 +13,31 @@ def _is_deterministic() -> bool:
     return os.environ.get("MAGI2_DETERMINISTIC", "0") == "1"
 
 
+_atomic_bf16_ok = None
+
+
+def _atomic_bf16_supported() -> bool:
+    """One-shot probe: some accelerators lack bf16 tl.atomic_add; fall back to
+    the deterministic host scatter path there."""
+    global _atomic_bf16_ok
+    if _atomic_bf16_ok is None:
+        try:
+            import triton
+            import triton.language as tl
+
+            @triton.jit
+            def _probe(p):
+                tl.atomic_add(p + tl.arange(0, 1), tl.full((1,), 1.0, tl.bfloat16))
+
+            buf = torch.zeros(1, device="cuda", dtype=torch.bfloat16)
+            _probe[(1,)](buf)
+            torch.cuda.synchronize()
+            _atomic_bf16_ok = bool(buf.item() == 1.0)
+        except Exception:
+            _atomic_bf16_ok = False
+    return _atomic_bf16_ok
+
+
 def flash_mh_moe_fwd(
     x: torch.Tensor,
     gather_ids: torch.Tensor,
@@ -36,5 +61,5 @@ def flash_mh_moe_fwd(
         W_gate=W_gate,
         W_up=W_up,
         W_down=W_down,
-        deterministic=_is_deterministic(),
+        deterministic=_is_deterministic() or not _atomic_bf16_supported(),
     )

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
-from functools import partial
+from functools import partial, wraps
 from typing import Callable, List, Literal, Optional, Union
 
 import torch
@@ -13,6 +14,10 @@ from einops import rearrange, repeat
 
 from ..core.attention import attention_forward
 from ..core.attention.flex_attention import FLEX_ATTN_AVAILABLE
+from ..core.distributed.ep import HeadShardedMoEMixin, expert_parallel_recipe, iter_head_chunks
+from ..core.distributed.sp_hooks import SequenceParallelScope
+from ..core.distributed.sp_state import current_sequence_parallel_state
+from ..core.distributed.context import parallel_context
 from ..core.gradient import gradient_checkpoint_forward
 
 try:
@@ -682,11 +687,36 @@ def flash_attn_with_sink(
     if attn_sinks is not None and attn_sinks.numel() == 0:
         attn_sinks = None
     cu_seqlens = _varlen_cu_seqlens(varlen_handler, q.shape[0], q.device)
-    if q.is_cuda and FA3_SINK_AVAILABLE:
+    # Portable by default: FA3 is an opt-in exact mode for bit-exact regression.
+    mode = os.environ.get("MAGI2_SINK_ATTENTION", "auto").strip().lower()
+    if mode == "fa3" or (mode == "auto" and FA3_SINK_AVAILABLE):
+        if not FA3_SINK_AVAILABLE:
+            raise RuntimeError("MAGI2_SINK_ATTENTION=fa3 requires flash_attn_interface and magi_attn_extensions")
         return _attention_with_sink_fa3(q, k, v, cu_seqlens, attn_sinks, attn_softcap)
-    if q.is_cuda and FLEX_ATTN_AVAILABLE:
+    if mode in ("auto", "flex") and FLEX_ATTN_AVAILABLE and (mode == "flex" or _flex_sink_probe()):
         return _attention_with_sink_flex(q, k, v, cu_seqlens, attn_sinks, attn_softcap)
+    if mode == "flex":
+        raise RuntimeError("MAGI2_SINK_ATTENTION=flex requires a working flex_attention")
     return _attention_with_sink_torch(q, k, v, cu_seqlens, attn_sinks, attn_softcap)
+
+
+_flex_sink_probe_result = None
+
+
+def _flex_sink_probe() -> bool:
+    """One-shot compile probe so `auto` degrades to the torch path on platforms
+    where flex_attention cannot compile (e.g. some non-NVIDIA accelerators)."""
+    global _flex_sink_probe_result
+    if _flex_sink_probe_result is None:
+        try:
+            dev = torch.device("cuda")
+            q = torch.randn(8, 4, 64, device=dev, dtype=torch.bfloat16)
+            cu = torch.tensor([0, 4, 8], device=dev, dtype=torch.int32)
+            _attention_with_sink_flex(q, q, q, cu, torch.zeros(1, 4, device=dev), -1.0)
+            _flex_sink_probe_result = True
+        except Exception:
+            _flex_sink_probe_result = False
+    return _flex_sink_probe_result
 
 
 @dataclass
@@ -773,11 +803,31 @@ class Attention(nn.Module):
         sin_emb, cos_emb = rope.tensor_split(2, -1)
         q = apply_rotary_emb_torch(q, cos_emb, sin_emb)
         k = apply_rotary_emb_torch(k, cos_emb, sin_emb)
-        out = flash_attn_with_sink(q, k, v, varlen_handler, self.config.attn_softcap, self.sinks)
+        out = self._sink_attention(q, k, v, varlen_handler)
         out = modality_dispatcher._permute(out)
         out = out * torch.sigmoid(g)
         out = out.reshape(-1, self.q_size).to(torch.bfloat16)
         return self.linear_proj(out, modality_dispatcher=modality_dispatcher)
+
+    def _sink_attention(self, q, k, v, varlen_handler):
+        state = current_sequence_parallel_state()
+        if state is None or not state.attention_parallel:
+            return flash_attn_with_sink(q, k, v, varlen_handler, self.config.attn_softcap, self.sinks)
+        rank = parallel_context.get_sequence_rank()
+        sp_size = parallel_context.get_sequence_world_size()
+        h_local = self.sinks.shape[1] // sp_size
+        sinks_local = self.sinks[:, rank * h_local:(rank + 1) * h_local]
+
+        def local_attn(q, k, v, *patterns, **kw):
+            return flash_attn_with_sink(
+                q, k, v, varlen_handler, self.config.attn_softcap, sinks_local,
+            ).unsqueeze(0)
+
+        return state.backend.forward(
+            q, k, v, local_attention=local_attn,
+            q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
+            cu_seqlens=getattr(varlen_handler, "cu_seqlens_q", None),
+        ).squeeze(0)
 
 
 @dataclass
@@ -956,9 +1006,14 @@ class CoreMultiHeadMoEConfig:
     route_norm: bool = True
     route_scale: float = 1.0
     recompute_once_in_bwd: bool = True
+    max_flatten_experts: int = 0
 
 
-class CoreMultiHeadMoE(nn.Module):
+@expert_parallel_recipe({
+    "gate": 0, "W_gate": 0, "W_up": 0, "W_down": 0,
+    "router.expert_bias": 0, "router.expert_bias_ema": 0,
+})
+class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
     def __init__(self, config: CoreMultiHeadMoEConfig) -> None:
         super().__init__()
         if config.hidden_size % config.num_heads != 0:
@@ -1001,11 +1056,37 @@ class CoreMultiHeadMoE(nn.Module):
         topk_probs: torch.Tensor,
         topk_indices: torch.Tensor,
     ) -> torch.Tensor:
+        limit = getattr(self.config, "max_flatten_experts", 0)
+        num_heads = x_heads.size(1)
+        if limit and num_heads * self.num_experts > limit:
+            outs = []
+            for hs, he in iter_head_chunks(num_heads, self.num_experts, limit):
+                sl = slice(hs * self.num_experts, he * self.num_experts)
+                outs.append(self._flash_forward_single(
+                    x_heads[:, hs:he].contiguous(),
+                    topk_probs[hs:he].contiguous(),
+                    topk_indices[hs:he].contiguous(),
+                    self.W_gate[sl], self.W_up[sl], self.W_down[sl],
+                ))
+            return torch.cat(outs, dim=1)
+        return self._flash_forward_single(
+            x_heads, topk_probs, topk_indices, self.W_gate, self.W_up, self.W_down,
+        )
+
+    def _flash_forward_single(
+        self,
+        x_heads: torch.Tensor,
+        topk_probs: torch.Tensor,
+        topk_indices: torch.Tensor,
+        W_gate: torch.Tensor,
+        W_up: torch.Tensor,
+        W_down: torch.Tensor,
+    ) -> torch.Tensor:
         if _use_orig(x_heads):
             gather_ids, probs, expert_offsets = _fmoe.flash_mh_moe_global_sort(topk_probs=topk_probs, topk_indices=topk_indices, num_experts=self.num_experts)
             return _fmoe.flash_mh_moe_fwd(
                 x=x_heads, gather_ids=gather_ids, probs=probs, expert_offsets=expert_offsets,
-                W_gate=self.W_gate, W_up=self.W_up, W_down=self.W_down,
+                W_gate=W_gate, W_up=W_up, W_down=W_down,
             )
         gather_ids, probs, expert_offsets = flash_mh_moe_global_sort(topk_probs=topk_probs, topk_indices=topk_indices, num_experts=self.num_experts)
         return mh_moe_fwd_torch(
@@ -1013,19 +1094,32 @@ class CoreMultiHeadMoE(nn.Module):
             gather_ids=gather_ids,
             probs=probs,
             expert_offsets=expert_offsets,
-            W_gate=self.W_gate,
-            W_up=self.W_up,
-            W_down=self.W_down,
+            W_gate=W_gate,
+            W_up=W_up,
+            W_down=W_down,
         )
 
     def _forward_impl(self, x: torch.Tensor) -> torch.Tensor:
         x_heads = x.view(-1, self.num_heads, self.d_head)
+        if self.ep_state is not None:
+            x_heads = self.ep_dispatch(x_heads)
         topk_probs, topk_indices = self._route(x_heads)
         out = self._flash_forward(x_heads, topk_probs, topk_indices)
+        if self.ep_state is not None:
+            out = self.ep_combine(out)
         return out.reshape(-1, self.num_heads * self.d_head)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self._forward_impl(x)
+
+    def load_state_dict(self, state_dict, strict=True, assign=False):
+        # Orig applies expert_bias_ema -> expert_bias once at load finalize
+        # (magi2_checkpointing._apply_router_bias_ema); every load path must match,
+        # including disk-offload onloads that bypass the DiT-level override.
+        result = super().load_state_dict(state_dict, strict=strict, assign=assign)
+        if any(k == "router.expert_bias_ema" or k.endswith(".router.expert_bias_ema") for k in state_dict):
+            self.router.expert_bias.copy_(self.router.expert_bias_ema)
+        return result
 
 
 @dataclass
@@ -1598,3 +1692,35 @@ class Magi2PreviewDiT(nn.Module):
         )
         x_out = self.post_adapter(x, video_idx, audio_idx)
         return x_out
+
+
+def _install_magi2_preview_sp(model, parallel_config):
+    """Model-forward SP scope: shard token-aligned inputs, rebuild the modality
+    dispatcher locally inside forward, gather the output."""
+    if parallel_config is None or not parallel_config.sequence_enabled or parallel_context.get_sequence_group() is None:
+        return
+    orig_forward = model.forward
+
+    @wraps(orig_forward)
+    def forward(x, coords_mapping, modality_mapping, varlen_handler, time_token_sequence=None,
+                use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
+        scope = SequenceParallelScope(parallel_config.sequence.backend)
+        if not scope.open({"x": x.shape[0]}):
+            return orig_forward(x, coords_mapping, modality_mapping, varlen_handler, time_token_sequence,
+                                use_gradient_checkpointing, use_gradient_checkpointing_offload)
+        try:
+            x = scope.shard("x", x, 0)
+            coords_mapping = scope.shard("x", coords_mapping, 0)
+            modality_mapping = scope.shard("x", modality_mapping, 0)
+            if time_token_sequence is not None:
+                time_token_sequence = scope.shard("x", time_token_sequence, 0)
+            out = orig_forward(x, coords_mapping, modality_mapping, varlen_handler, time_token_sequence,
+                               use_gradient_checkpointing, use_gradient_checkpointing_offload)
+            return scope.gather("x", out, 0)
+        finally:
+            scope.close()
+
+    model.forward = forward
+
+
+Magi2PreviewDiT._install_sequence_parallel = staticmethod(_install_magi2_preview_sp)

@@ -63,6 +63,9 @@ class AutoTorchModule(torch.nn.Module):
         return r
 
     def check_free_vram(self):
+        if self.computation_device_type == "cpu":
+            # Host RAM is not VRAM; no device-memory cap applies.
+            return True
         if self.computation_device_type == "mps":
             allocated = torch.mps.current_allocated_memory()
             recommended_max = torch.mps.recommended_max_memory()
@@ -137,6 +140,8 @@ class AutoWrappedModule(AutoTorchModule):
         state_dict = {}
         for name in self.required_params:
             param = self.disk_map[self.param_name(name)]
+            from ..distributed.ep import ep_slice_loaded_tensor
+            param = ep_slice_loaded_tensor(self.module, name, param)
             param = param.to(dtype=torch_dtype, device=device)
             state_dict[name] = param
         module.load_state_dict(state_dict, assign=True)
@@ -278,6 +283,8 @@ class AutoWrappedNonRecurseModule(AutoWrappedModule):
         state_dict = {}
         for name in self.required_params:
             param = self.disk_map[self.param_name(name)]
+            from ..distributed.ep import ep_slice_loaded_tensor
+            param = ep_slice_loaded_tensor(self.module, name, param)
             param = param.to(dtype=torch_dtype, device=device)
             state_dict[name] = param
         if copy_module:

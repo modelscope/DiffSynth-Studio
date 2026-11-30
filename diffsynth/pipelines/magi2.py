@@ -61,9 +61,10 @@ class Magi2Pipeline(BasePipeline):
         tokenizer_config: ModelConfig = ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="text_encoder/"),
         # Optional
         vram_limit: float = None,
+        parallel_config=None,
     ):
         pipe = Magi2Pipeline(device=device, torch_dtype=torch_dtype)
-        model_pool = pipe.download_and_load_models(model_configs, vram_limit)
+        model_pool = pipe.download_and_load_models(model_configs, vram_limit, parallel_config=parallel_config)
         pipe.dit = model_pool.fetch_model("magi2_preview_dit")
         pipe.refiner_dit = model_pool.fetch_model("magi2_refiner_dit")
         pipe.text_encoder = model_pool.fetch_model("magi2_text_encoder")
@@ -201,8 +202,44 @@ class Magi2Pipeline(BasePipeline):
             "noise_value": noise_value,
         }
 
-        for unit in self.units:
-            inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
+        save_dir = os.environ.get("MAGI2_SAVE_LATENT_PATH")
+        resume_stage = os.environ.get("MAGI2_RESUME_STAGE", "")
+        resume_dir = os.environ.get("MAGI2_RESUME_PATH") or save_dir
+
+        def _save_stage(name):
+            if save_dir:
+                os.makedirs(save_dir, exist_ok=True)
+                torch.save({"shared": inputs_shared, "posi": inputs_posi, "nega": inputs_nega},
+                           os.path.join(save_dir, f"stage_{name}.pt"))
+
+        def _load_stage(name):
+            path = os.path.join(resume_dir, f"stage_{name}.pt")
+            try:
+                st = torch.load(path, map_location="cpu", weights_only=True)
+            except Exception:
+                # Self-produced stage checkpoints contain dataclasses (VarlenHandler etc.).
+                st = torch.load(path, map_location="cpu", weights_only=False)
+
+            def dev(o):
+                if torch.is_tensor(o):
+                    return o.to(self.device)
+                if isinstance(o, dict):
+                    return {k: dev(v) for k, v in o.items()}
+                if isinstance(o, (list, tuple)):
+                    return type(o)(dev(v) for v in o)
+                return o
+
+            return dev(st["shared"]), dev(st["posi"]), dev(st["nega"])
+
+        if resume_stage == "preview":
+            inputs_shared, inputs_posi, inputs_nega = _load_stage("encoded")
+        elif resume_stage in ("refiner", "decode"):
+            src = "preview" if resume_stage == "refiner" else ("refiner" if use_refiner else "preview")
+            inputs_shared, inputs_posi, inputs_nega = _load_stage(src)
+        else:
+            for unit in self.units:
+                inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
+            _save_stage("encoded")
 
         # Deterministic algorithms only for denoise (TE linear-attention SSM breaks under it).
         if os.environ.get("MAGI2_DETERMINISTIC", "0") == "1":
@@ -215,13 +252,23 @@ class Magi2Pipeline(BasePipeline):
             _ic.coordinate_descent_tuning = False
 
         # Denoise
-        inputs_shared = self.denoise(inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd)
-        if use_refiner:
+        if resume_stage not in ("refiner", "decode"):
+            inputs_shared = self.denoise(inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd)
+        save_latent = os.environ.get("MAGI2_SAVE_LATENT_PATH")
+        if save_latent:
+            os.makedirs(save_latent, exist_ok=True)
+            torch.save(
+                {"latents": inputs_shared["latents"].cpu(), "audio_latents": inputs_shared["audio_latents"].cpu()},
+                os.path.join(save_latent, "latent_post_preview.pt"),
+            )
+        _save_stage("preview")
+        if use_refiner and resume_stage != "decode":
             self.scheduler_refiner.set_timesteps(refiner_num_inference_steps, shift=refiner_shift)
             for unit in self.refiner_units:
                 inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
             inputs_shared = self.denoise_refiner(inputs_shared, inputs_posi, inputs_nega, refiner_cfg_scale, progress_bar_cmd)
             inputs_shared["latents"] = inputs_shared["refiner_latents"]
+            _save_stage("refiner")
 
         # Decode
         self.load_models_to_device(["turbo_vae"])
@@ -904,6 +951,12 @@ def model_fn_magi2(
     **kwargs,
 ):
     t = timestep.reshape(-1)[0].to(device=latents.device, dtype=latents.dtype) / 1000.0
+    if prompt_embeds is not None and prompt_embeds.device != latents.device:
+        prompt_embeds = prompt_embeds.to(latents.device)
+    if ref_image_feat is not None and ref_image_feat.device != latents.device:
+        ref_image_feat = ref_image_feat.to(latents.device)
+    if special_token_embeds is not None and special_token_embeds.device != latents.device:
+        special_token_embeds = special_token_embeds.to(latents.device)
     x = Magi2Unit_PackedSequenceBuilder.pack_tokens(
         latents, audio_latents, prompt_embeds,
         ref_image_feat=ref_image_feat, special_token_embeds=special_token_embeds,
@@ -1196,6 +1249,8 @@ def model_fn_magi2_refiner(
     **kwargs,
 ):
     empty_audio = torch.zeros(1, 0, 64, device=refiner_latents.device, dtype=refiner_latents.dtype)
+    if prompt_embeds is not None and prompt_embeds.device != refiner_latents.device:
+        prompt_embeds = prompt_embeds.to(refiner_latents.device)
     x = Magi2Unit_PackedSequenceBuilder.pack_tokens(refiner_latents, empty_audio, prompt_embeds)
     x = x[refiner_packed["token_order"]]
     output = refiner_dit(

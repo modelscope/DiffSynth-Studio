@@ -35,7 +35,7 @@ def local_attention_forward(q, k, v, q_pattern="b n s d", k_pattern="b n s d", v
         # Token axis of each layout, e.g. "b n s d" -> 2.
         q_dim, k_dim, v_dim, out_dim = (pattern.split().index("s") for pattern in (q_pattern, k_pattern, v_pattern, out_pattern))
         # Allocate in the input layout: segments may not cover a padded tail.
-        out = torch.empty_like(q)
+        out = torch.zeros_like(q)
         for start, stop in zip(bounds[:-1], bounds[1:]):
             if stop == start:
                 continue

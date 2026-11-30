@@ -15,6 +15,7 @@ class ParallelContext:
         self.world: dist.ProcessGroup | None = None
         self.sequence: dist.ProcessGroup | None = None
         self.cfg: dist.ProcessGroup | None = None
+        self.expert: dist.ProcessGroup | None = None
         self.mesh = None
         self.owns_process_group = False
         self.generation = 0
@@ -43,6 +44,16 @@ class ParallelContext:
     def get_cfg_world_size(self) -> int:
         return 1 if self.cfg is None else dist.get_world_size(self.cfg)
 
+    def get_expert_group(self) -> dist.ProcessGroup | None:
+        """This rank's head-sharded expert group, or None when EP is off."""
+        return self.expert
+
+    def get_expert_rank(self) -> int:
+        return 0 if self.expert is None else dist.get_rank(self.expert)
+
+    def get_expert_world_size(self) -> int:
+        return 1 if self.expert is None else dist.get_world_size(self.expert)
+
     def get_fsdp_mesh(self):
         """The sequence-axis sub-mesh, or None when it has one rank."""
         if self.mesh is None or self.mesh["sequence"].size() <= 1:
@@ -56,7 +67,7 @@ class ParallelContext:
 
     def build_axes(self, parallel_config):
         self.world = dist.group.WORLD
-        self.sequence = self.cfg = self.mesh = None
+        self.sequence = self.cfg = self.expert = self.mesh = None
         world_size = dist.get_world_size(self.world)
         if world_size == 1:
             return
@@ -76,8 +87,22 @@ class ParallelContext:
         if sequence_enabled and sp_size > 1:
             self.sequence = self.mesh["sequence"].get_group()
 
+        ep_size = parallel_config.expert.ep_size if parallel_config is not None and parallel_config.expert_enabled else 1
+        if ep_size > 1:
+            if sp_size % ep_size != 0:
+                raise ValueError(f"sequence size {sp_size} must be divisible by ep_size {ep_size}")
+            # Contiguous rank chunks inside each sequence group; every rank enters
+            # every new_group call of its own sequence group.
+            seq_ranks = dist.get_process_group_ranks(self.sequence) if self.sequence is not None else list(range(world_size))
+            my_rank = dist.get_rank(self.world)
+            for start in range(0, len(seq_ranks), ep_size):
+                chunk = seq_ranks[start:start + ep_size]
+                group = dist.new_group(ranks=chunk)
+                if my_rank in chunk:
+                    self.expert = group
+
     def clear(self):
-        self.world = self.sequence = self.cfg = self.mesh = None
+        self.world = self.sequence = self.cfg = self.expert = self.mesh = None
         self.owns_process_group = False
 
 

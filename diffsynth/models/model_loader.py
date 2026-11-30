@@ -70,8 +70,13 @@ class ModelPool:
             state_dict=state_dict,
             quantize=quantize,
             fsdp=shard,
+            parallel_config=parallel_config,
         )
-        install_sequence_parallel(model, parallel_config)
+        custom_sp = getattr(model, "_install_sequence_parallel", None)
+        if custom_sp is not None:
+            custom_sp(model, parallel_config)
+        else:
+            install_sequence_parallel(model, parallel_config)
         return model
 
     def default_vram_config(self):

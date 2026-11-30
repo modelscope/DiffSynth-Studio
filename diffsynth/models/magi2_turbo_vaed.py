@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import os
 from typing import Optional, Tuple, Union
 
 import torch
@@ -150,6 +151,9 @@ class TurboVAEDCausalConv3d(nn.Module):
         )
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        # Align to weight dtype (orig convs run bf16); fp32 inputs here would
+        # double 1080p decode intermediates past 96GB.
+        hidden_states = hidden_states.to(self.conv.weight.dtype)
         time_kernel_size = self.kernel_size[0]
         if time_kernel_size > 1:
             pad_left = hidden_states[:, :, :1, :, :].repeat((1, 1, (time_kernel_size - 1) // 2, 1, 1))
@@ -193,6 +197,9 @@ class TurboVAEDCausalDepthwiseSeparableConv3d(nn.Module):
         self.pointwise_conv = nn.Conv3d(in_channels, out_channels, kernel_size=1)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        # Align to weight dtype (orig convs run bf16); fp32 inputs here would
+        # double 1080p decode intermediates past 96GB.
+        hidden_states = hidden_states.to(self.conv.weight.dtype)
         time_kernel_size = self.kernel_size[0]
         if time_kernel_size > 1:
             pad_count = (time_kernel_size - 1) // 2
@@ -255,7 +262,9 @@ class TurboVAEDResNetBlock3d(nn.Module):
 
 class WanUpsample(nn.Upsample):
     def forward(self, x):
-        return super().forward(x.float()).type_as(x)
+        # nearest-exact only copies values: computing in the input dtype is
+        # bit-identical to fp32-then-cast and halves peak memory (1080p decode).
+        return super().forward(x).type_as(x)
 
 
 class WanResample(nn.Module):
@@ -552,8 +561,8 @@ class Magi2TurboVAED(nn.Module):
         assert isinstance(scale[0], torch.Tensor), "scale[0] must be a tensor"
         z = z / scale[1].view(1, self.z_dim, 1, 1, 1).to(z.device) + scale[0].view(1, self.z_dim, 1, 1, 1).to(z.device)
         z = z.to(z_dtype)
-        first_chunk_size = self.first_chunk_size
-        step = self.step_size
+        first_chunk_size = int(os.environ.get("MAGI2_DECODE_FIRST_CHUNK", self.first_chunk_size))
+        step = int(os.environ.get("MAGI2_DECODE_STEP", self.step_size))
         num_overlap_pixel_frames = 1 * self.temporal_compression_ratio
         _, _, num_frames, _, _ = z.shape
         num_padding_frames = 0
@@ -595,6 +604,9 @@ class Magi2TurboVAED(nn.Module):
         return out
 
     def decode(self, z: torch.Tensor, output_offload: bool = False):
+        device = next(self.parameters()).device
+        if z.device != device:
+            z = z.to(device)
         return self._sliding_window_decode(z, output_offload=output_offload)
 
 
