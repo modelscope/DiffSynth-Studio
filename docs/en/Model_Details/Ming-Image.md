@@ -120,6 +120,7 @@ The model is loaded via `MingImagePipeline.from_pretrained`, see [Loading Models
 The input parameters for `MingImagePipeline` inference include:
 
 * `prompt`: Prompt, supporting natural-language descriptions and structured Figma-style JSON layouts.
+* `negative_prompt`: Negative prompt, default `""`. When empty, the official zeroed negative condition is used; a non-empty value is encoded as the negative condition by the text encoder (only effective when `cfg_scale != 1.0`).
 * `cfg_scale`: Classifier-free guidance scale, default `1.0` (CFG disabled).
 * `height`: Image height, default `1024`.
 * `width`: Image width, default `1024`.

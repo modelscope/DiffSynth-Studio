@@ -62,6 +62,7 @@ class MingImagePipeline(BasePipeline):
     def __call__(
         self,
         prompt: str,
+        negative_prompt: str = "",
         cfg_scale: float = 1.0,
         height: int = 1024,
         width: int = 1024,
@@ -79,7 +80,7 @@ class MingImagePipeline(BasePipeline):
 
         # Parameters
         inputs_posi = {"prompt": prompt, "positive": True}
-        inputs_nega = {"positive": False}
+        inputs_nega = {"negative_prompt": negative_prompt, "positive": False}
         inputs_shared = {
             "cfg_scale": cfg_scale,
             "height": height, "width": width,
@@ -183,7 +184,7 @@ class MingImageUnit_PromptEmbedder(PipelineUnit):
         super().__init__(
             seperate_cfg=True,
             input_params_posi={"prompt": "prompt", "positive": "positive"},
-            input_params_nega={"positive": "positive"},
+            input_params_nega={"prompt": "negative_prompt", "positive": "positive"},
             input_params=("pixel_values", "image_grid_thw"),
             output_params=("prompt_embeds", "prompt_embeds_2"),
             onload_model_names=("text_encoder", "connector", "condition_proj"),
@@ -191,7 +192,9 @@ class MingImageUnit_PromptEmbedder(PipelineUnit):
         self._neg_shapes = None  # set by the positive branch; the negative branch is only valid after a positive call (unit_runner runs nega after posi, only when cfg_scale != 1)
 
     def process(self, pipe, prompt=None, positive=True, pixel_values=None, image_grid_thw=None):
-        if not positive:
+        if not positive and not prompt:
+            # An empty negative prompt keeps the official Ming-Image behavior, which
+            # runs classifier-free guidance against a zeroed negative condition.
             if self._neg_shapes is None:
                 raise RuntimeError("MingImageUnit_PromptEmbedder: negative branch requires a prior positive call to provide embeds shapes.")
             shape, shape_2 = self._neg_shapes
@@ -199,7 +202,8 @@ class MingImageUnit_PromptEmbedder(PipelineUnit):
                     "prompt_embeds_2": torch.zeros(shape_2, device=pipe.device, dtype=pipe.torch_dtype)}
         pipe.load_models_to_device(self.onload_model_names)
         embeds, embeds_2 = self.encode_prompt(pipe, prompt, pixel_values, image_grid_thw)
-        self._neg_shapes = (embeds.shape, embeds_2.shape)
+        if positive:
+            self._neg_shapes = (embeds.shape, embeds_2.shape)
         return {"prompt_embeds": embeds, "prompt_embeds_2": embeds_2}
 
     @staticmethod

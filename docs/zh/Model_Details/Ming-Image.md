@@ -120,6 +120,7 @@ image.save("image3.png")
 `MingImagePipeline` 推理的输入参数包括：
 
 * `prompt`: 提示词，支持自然语言描述与结构化 Figma 风格 JSON 排版。
+* `negative_prompt`: 负向提示词，默认 `""`。为空时沿用官方实现的零负向条件；非空时由文本编码器编码为负向条件（仅在 `cfg_scale != 1.0` 时生效）。
 * `cfg_scale`: Classifier-free guidance 强度，默认 `1.0`（不启用 CFG）。
 * `height`: 图像高度，默认 `1024`。
 * `width`: 图像宽度，默认 `1024`。
