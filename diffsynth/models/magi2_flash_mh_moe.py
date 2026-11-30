@@ -1,20 +1,196 @@
 # Copyright (c) 2025-2026 SandAI. All Rights Reserved.
 # Apache-2.0.
-"""Triton kernel for multi-head MoE forward (inference).
+"""Flash-MH-MoE inference subset (vendored from orig).
 
-Multi-head MoE forward: gather → GEMM(gate,up) → SwiGLU7 → GEMM(down) → scatter.
-Supports deterministic mode (sequential scatter_back) for bit-exact reproducibility.
+Routing/sorting in pure PyTorch; forward GEMM as a fused Triton kernel
+(gather -> GEMM(gate,up) -> SwiGLU7 -> GEMM(down) -> scatter) with a
+deterministic sequential-scatter mode for bit-exact reproducibility.
 """
 
 from __future__ import annotations
 
 import math
+from typing import Literal, TypeAlias
 
 import torch
+import torch.nn.functional as F
 import triton
 import triton.language as tl
 
-__all__ = ["mh_moe_fwd_func"]
+__all__ = [
+    "compute_topk_probs_and_indices",
+    "flash_mh_moe_global_sort",
+    "flash_mh_moe_fwd",
+]
+
+TopKScoreFunc: TypeAlias = Literal["softmax", "sigmoid"]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Routing: top-k probabilities/indices and CSR sort
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _compute_topk_probs_and_indices_torch_impl(
+    router_logits: torch.Tensor,
+    top_k: int,
+    score_func: TopKScoreFunc = "softmax",
+    expert_bias: torch.Tensor | None = None,
+    num_virtual_group: int = 1,
+    topk_virtual_group: int = 0,
+    route_norm: bool = True,
+    norm_eps: float = 1e-12,
+    use_score_matrix_for_topk_probs: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    H, S, E = router_logits.shape
+    K = top_k
+
+    match score_func:
+        case "softmax":
+            router_scores = F.softmax(router_logits, dim=-1)
+        case "sigmoid":
+            router_scores = F.sigmoid(router_logits)
+        case _:
+            raise ValueError(f"Unknown score_func: {score_func}")
+
+    # Aux-free bias for topk selection (not for actual probs)
+    topk_scores = router_scores
+    if expert_bias is not None:
+        bias = expert_bias.view(H, 1, E)
+        topk_scores = topk_scores + bias
+
+    if num_virtual_group > 1:
+        assert (
+            topk_virtual_group > 0 and topk_virtual_group <= num_virtual_group
+        ), f"topk_virtual_group ({topk_virtual_group}) must be in (0, num_virtual_group ({num_virtual_group})]"
+        assert (
+            E % num_virtual_group == 0
+        ), f"num_experts ({E}) must be divisible by num_virtual_group ({num_virtual_group})"
+        experts_per_group = E // num_virtual_group
+
+        group_scores = (
+            topk_scores.view(H, S, num_virtual_group, experts_per_group)
+            .topk(min(2, experts_per_group), dim=-1)[0]
+            .sum(dim=-1)
+        )
+        _, group_idx = torch.topk(
+            group_scores,
+            k=topk_virtual_group,
+            dim=-1,
+            sorted=False,
+        )
+        group_mask = torch.zeros_like(group_scores)
+        group_mask.scatter_(-1, group_idx, 1)
+        score_mask = (
+            group_mask.unsqueeze(-1)
+            .expand(H, S, num_virtual_group, experts_per_group)
+            .reshape(H, S, E)
+        )
+        scores_for_choice = topk_scores.masked_fill(~score_mask.bool(), 0.0)
+        _, topk_indices = torch.topk(scores_for_choice, k=K, dim=-1, sorted=False)
+    else:
+        _, topk_indices = torch.topk(topk_scores, K, dim=-1)
+
+    if use_score_matrix_for_topk_probs:
+        # Original variant: normalize the global score matrix before gathering.
+        # Mathematically equivalent to the gather-then-normalize branch below,
+        # but numerically different (normalization over different value sets);
+        # kept to reproduce old results exactly if needed.
+        global_routing_matrix = torch.zeros(
+            H, S, E, device=topk_indices.device, dtype=torch.int32
+        ).scatter_(-1, topk_indices, 1)
+        global_score_matrix = global_routing_matrix * router_scores
+        if route_norm:
+            global_score_matrix = F.normalize(
+                global_score_matrix, p=1, dim=-1, eps=norm_eps
+            )
+        topk_probs = global_score_matrix.gather(-1, topk_indices)
+    else:
+        # topk_indices come from topk_scores (biased/masked); gather final probs
+        # from the unbiased router_scores.
+        topk_probs = router_scores.gather(-1, topk_indices)
+        if route_norm:
+            topk_probs = F.normalize(topk_probs, p=1, dim=-1, eps=norm_eps)
+
+    return topk_probs, topk_indices
+
+
+score_func_name2id_map = {
+    "softmax": 0,
+    "sigmoid": 1,
+}
+
+
+def compute_topk_probs_and_indices(
+    router_logits: torch.Tensor,
+    top_k: int,
+    score_func: TopKScoreFunc = "softmax",
+    expert_bias: torch.Tensor | None = None,
+    num_virtual_group: int = 1,
+    topk_virtual_group: int = 0,
+    route_norm: bool = True,
+    norm_eps: float = 1e-12,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute top-k probabilities and indices from router logits [H, S, E].
+
+    expert_bias ([H, E]) biases only the top-k selection, not the gathered
+    probabilities. num_virtual_group > 1 enables two-stage group-then-expert
+    selection. route_norm L1-normalizes the gathered top-k probs.
+    """
+    return _compute_topk_probs_and_indices_torch_impl(
+        router_logits=router_logits,
+        top_k=top_k,
+        score_func=score_func,
+        expert_bias=expert_bias,
+        num_virtual_group=num_virtual_group,
+        topk_virtual_group=topk_virtual_group,
+        route_norm=route_norm,
+        norm_eps=norm_eps,
+    )
+
+
+def flash_mh_moe_global_sort(
+    topk_probs: torch.Tensor,
+    topk_indices: torch.Tensor,
+    num_experts: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Map per-head expert ids to global [0, H*E) and argsort into CSR format.
+
+    Returns gather_ids (T,) int32, probs_sorted (T,) fp32, expert_offsets
+    (H*E+1,) long.
+    """
+    H, S, K = topk_indices.shape
+    E = num_experts
+    device = topk_indices.device
+
+    head_offset = torch.arange(H, device=device).view(H, 1, 1) * E
+    global_indices = topk_indices + head_offset
+
+    flat_indices = global_indices.reshape(-1)
+    flat_probs = topk_probs.reshape(-1)
+    flat_token_ids = (
+        torch.arange(S, device=device).view(1, S, 1).expand(H, S, K).reshape(-1)
+    )
+
+    sorted_order = flat_indices.argsort(stable=True)
+    gather_ids = flat_token_ids[sorted_order].to(torch.int32)
+    probs_sorted = flat_probs[sorted_order].float()
+
+    expert_counts = torch.zeros(H * E, device=device, dtype=torch.long)
+    expert_counts.scatter_add_(
+        0,
+        flat_indices[sorted_order],
+        torch.ones_like(sorted_order, dtype=torch.long),
+    )
+    expert_offsets = torch.zeros(H * E + 1, device=device, dtype=torch.long)
+    expert_offsets[1:] = expert_counts.cumsum(0)
+
+    return gather_ids, probs_sorted, expert_offsets
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Fused Triton forward kernel
+# ═══════════════════════════════════════════════════════════════════════════
 
 SWIGLU7_ALPHA = tl.constexpr(1.702)
 SWIGLU7_LIMIT = tl.constexpr(7.0)
@@ -181,11 +357,6 @@ def _mh_moe_fwd_kernel(
         )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-#  Host-side scatter_back (deterministic path)
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 def _scatter_back(
     y_sorted: torch.Tensor,
     ref_y: torch.Tensor,
@@ -215,22 +386,11 @@ def _scatter_back(
     return y.view_as(ref_y)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-#  Public forward function
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 def _select_block_config() -> tuple[int, int, int, int, int]:
     """(BLOCK_T, BLOCK_DH, BLOCK_DE, NUM_STAGES, NUM_WARPS) for d_head=256."""
-    import os
-    override = os.environ.get("MAGI2_MOE_BLOCK_CONFIG")
-    if override:
-        return tuple(int(x) for x in override.split(","))
     major, _ = torch.cuda.get_device_capability()
     if major >= 10:  # Blackwell
         return (128, 64, 32, 2, 8)
-    if major == 8:  # Ampere / PPU (sm80-reported)
-        return (128, 64, 32, 2, 4)
     return (128, 64, 32, 2, 8)  # Hopper
 
 
@@ -337,3 +497,56 @@ def mh_moe_fwd_func(
         )
 
     return y
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Public forward (deterministic-mode / bf16-atomic probe dispatch)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+_atomic_bf16_ok = None
+
+
+def _atomic_bf16_supported() -> bool:
+    """One-shot probe: some accelerators lack bf16 tl.atomic_add; fall back to
+    the deterministic host scatter path there."""
+    global _atomic_bf16_ok
+    if _atomic_bf16_ok is None:
+        try:
+            @triton.jit
+            def _probe(p):
+                tl.atomic_add(p + tl.arange(0, 1), tl.full((1,), 1.0, tl.bfloat16))
+
+            buf = torch.zeros(1, device="cuda", dtype=torch.bfloat16)
+            _probe[(1,)](buf)
+            torch.cuda.synchronize()
+            _atomic_bf16_ok = bool(buf.item() == 1.0)
+        except Exception:
+            _atomic_bf16_ok = False
+    return _atomic_bf16_ok
+
+
+def flash_mh_moe_fwd(
+    x: torch.Tensor,
+    gather_ids: torch.Tensor,
+    probs: torch.Tensor,
+    expert_offsets: torch.Tensor,
+    W_gate: torch.Tensor,
+    W_up: torch.Tensor,
+    W_down: torch.Tensor,
+) -> torch.Tensor:
+    """Flash-MH-MoE forward: gather → gate/up GEMM → SwiGLU7 → down GEMM → scatter.
+
+    When bf16 atomics are unsupported on the device, uses sequential scatter for
+    bit-exact reproducibility.
+    """
+    return mh_moe_fwd_func(
+        x=x,
+        gather_ids=gather_ids,
+        probs=probs,
+        expert_offsets=expert_offsets,
+        W_gate=W_gate,
+        W_up=W_up,
+        W_down=W_down,
+        deterministic=not _atomic_bf16_supported(),
+    )

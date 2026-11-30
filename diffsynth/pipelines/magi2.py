@@ -173,16 +173,12 @@ class Magi2Pipeline(BasePipeline):
         refiner_shift: float = 5.0,
         refiner_cfg_scale: float = 2.0,
         noise_value: int = 220,
+        # Stage checkpoint / resume (experiment protocol)
+        save_latent_path: str = None,
+        resume_stage: str = None,
+        resume_path: str = None,
     ):
         """Generate a 10-second video with synchronized audio, optionally refined to high resolution."""
-        if os.environ.get("MAGI2_DETERMINISTIC", "0") == "1":
-            import random
-            os.environ["MAGI_ATTENTION_DETERMINISTIC_MODE"] = "1"
-            os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-            random.seed(seed if seed is not None else 0)
-            np.random.seed(seed if seed is not None else 0)
-            torch.manual_seed(seed if seed is not None else 0)
-            torch.cuda.manual_seed_all(seed if seed is not None else 0)
         # Scheduler
         self.scheduler.set_timesteps(num_inference_steps, shift=shift)
         self.scheduler_audio.set_timesteps(num_inference_steps, shift=shift)
@@ -207,9 +203,9 @@ class Magi2Pipeline(BasePipeline):
             "noise_value": noise_value,
         }
 
-        save_dir = os.environ.get("MAGI2_SAVE_LATENT_PATH")
-        resume_stage = os.environ.get("MAGI2_RESUME_STAGE", "")
-        resume_dir = os.environ.get("MAGI2_RESUME_PATH") or save_dir
+        save_dir = save_latent_path
+        resume_stage = resume_stage or ""
+        resume_dir = resume_path or save_dir
 
         def _save_stage(name):
             if save_dir:
@@ -246,25 +242,14 @@ class Magi2Pipeline(BasePipeline):
                 inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
             _save_stage("encoded")
 
-        # Deterministic algorithms only for denoise (TE linear-attention SSM breaks under it).
-        if os.environ.get("MAGI2_DETERMINISTIC", "0") == "1":
-            torch.use_deterministic_algorithms(True)
-            import torch._inductor.config as _ic
-            _ic.dynamic_scale_rblock = False
-            _ic.shape_padding = False
-            _ic.comprehensive_padding = False
-            _ic.benchmark_epilogue_fusion = False
-            _ic.coordinate_descent_tuning = False
-
         # Denoise
         if resume_stage not in ("refiner", "decode"):
             inputs_shared = self.denoise(inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd)
-        save_latent = os.environ.get("MAGI2_SAVE_LATENT_PATH")
-        if save_latent:
-            os.makedirs(save_latent, exist_ok=True)
+        if save_latent_path:
+            os.makedirs(save_latent_path, exist_ok=True)
             torch.save(
                 {"latents": inputs_shared["latents"].cpu(), "audio_latents": inputs_shared["audio_latents"].cpu()},
-                os.path.join(save_latent, "latent_post_preview.pt"),
+                os.path.join(save_latent_path, "latent_post_preview.pt"),
             )
         _save_stage("preview")
         if use_refiner and resume_stage != "decode":
@@ -375,7 +360,7 @@ class Magi2Unit_ReferenceImageEmbedder(PipelineUnit):
 
     def encode_image(self, pipe: Magi2Pipeline, image, height, width):
         pixels = self.preprocess_image(pipe, image, height, width)
-        return pipe.vae.encode([pixels[0].float()], device=pipe.device)[0].unsqueeze(0)
+        return pipe.vae.encode([pixels[0]], device=pipe.device)[0].unsqueeze(0)
 
     def process(self, pipe: Magi2Pipeline, inputs_shared, inputs_posi, inputs_nega):
         image_dict = self.parse_image_paths(inputs_shared.get("input_image"))

@@ -515,12 +515,6 @@ def _triton_apply_hpre_forward(h_pre: torch.Tensor, x: torch.Tensor) -> torch.Te
     return out
 
 
-def _apply_hpre(h_pre: torch.Tensor, x: torch.Tensor, backend: str) -> torch.Tensor:
-    if _use_triton_backend(x, backend):
-        return _triton_apply_hpre_forward(h_pre, x)
-
-
-
 @triton.jit
 def _hyper_connect_fwd_kernel(
     res_ptr,

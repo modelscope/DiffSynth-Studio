@@ -18,8 +18,6 @@ OUT_DIR = "output_parallel_twostage"
 DECODE_STEP = 2
 SAVE_LATENT_PATH = os.path.join(OUT_DIR, "latents")
 os.makedirs(OUT_DIR, exist_ok=True)
-os.environ["MAGI2_DECODE_STEP"] = str(DECODE_STEP)
-os.environ["MAGI2_SAVE_LATENT_PATH"] = SAVE_LATENT_PATH
 
 vram_config = {
     "offload_dtype": torch.bfloat16, "offload_device": "cpu",
@@ -47,11 +45,13 @@ pipe = Magi2Pipeline.from_pretrained(
     ),
     vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 16,
 )
+pipe.turbo_vae.step_size = DECODE_STEP
 prompt = open("../MAGI-2-preview/assets/sample_000.txt").read().strip()
 video, audio, fps = pipe(
     prompt=prompt, height=512, width=896, seed=42, num_inference_steps=STEPS,
     use_refiner=True, refiner_height=1088, refiner_width=1920,
     refiner_num_inference_steps=REFINER_STEPS,
+    save_latent_path=SAVE_LATENT_PATH,
 )
 rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
 if rank == 0:

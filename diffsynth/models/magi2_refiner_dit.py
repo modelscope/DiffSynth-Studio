@@ -9,28 +9,16 @@ import torch.nn as nn
 from einops import rearrange, repeat
 from torch import Tensor
 from torch.nn import Parameter
-from torch.nn.attention.flex_attention import BlockMask
-
 from ..core.attention import attention_forward
-from ..core.attention.attention import local_attention_forward
 from ..core.distributed.sp_hooks import SequenceParallelScope
-from ..core.distributed.sp_state import current_sequence_parallel_state
 from ..core.gradient import gradient_checkpoint_forward
-from .magi2_block_window import block_window_attn_fwd, build_block_window_tables, merge_window_intervals
+from .magi2_block_window import (
+    block_window_attn_fwd,
+    block_window_attn_flex,
+    build_block_window_mask,
+    build_block_window_tables,
+)
 
-try:
-    from magi_attention.api import flex_flash_attn_func as _magi_ffa
-except Exception:
-    _magi_ffa = None
-try:
-    from flash_attn.layers.rotary import apply_rotary_emb as _fa_rotary
-except Exception:
-    _fa_rotary = None
-try:
-    from flash_attn_interface import flash_attn_func as _fa3_func
-except Exception:
-    _fa3_func = None
-_REFINER_ORIG_KERNELS = _magi_ffa is not None and _fa_rotary is not None and _fa3_func is not None
 _TRITON_WINDOW_FAILED = False
 
 
@@ -384,61 +372,6 @@ def apply_rotary_emb_torch(x, cos, sin, interleaved=False):
     return torch.cat([x[..., :ro_dim] * cos + rotate_half(x[..., :ro_dim], interleaved) * sin, x[..., ro_dim:]], dim=-1)
 
 
-def _build_local_attn_block_mask(local_attn_handler, seq_len: int, device: torch.device):
-    block_size = 128
-    q_ranges = local_attn_handler.q_ranges.to(device=device, dtype=torch.int64)
-    k_ranges = local_attn_handler.k_ranges.to(device=device, dtype=torch.int64)
-
-    num_blocks = (seq_len + block_size - 1) // block_size
-    qb_start = q_ranges[:, 0] // block_size
-    qb_end = (q_ranges[:, 1] + block_size - 1) // block_size
-    kb_start = k_ranges[:, 0] // block_size
-    kb_end = (k_ranges[:, 1] + block_size - 1) // block_size
-    q_len = qb_end - qb_start
-    k_len = kb_end - kb_start
-    pairs = q_len * k_len
-    total = int(pairs.sum().item())
-    cand = torch.zeros(num_blocks, num_blocks, dtype=torch.bool, device=device)
-    if total > 0:
-        r_idx = torch.repeat_interleave(torch.arange(q_ranges.shape[0], device=device), pairs)
-        offsets = torch.arange(total, device=device) - torch.repeat_interleave(torch.cumsum(pairs, 0) - pairs, pairs)
-        qi = qb_start[r_idx] + offsets // k_len[r_idx]
-        ki = kb_start[r_idx] + offsets % k_len[r_idx]
-        cand[qi, ki] = True
-    kv_num_blocks = cand.sum(-1, dtype=torch.int32)
-    max_kv = max(int(kv_num_blocks.max().item()), 1)
-    kv_indices = torch.argsort(cand.to(torch.int8), dim=-1, descending=True, stable=True)[:, :max_kv].to(torch.int32)
-
-    uniq_q, merged_starts, merged_ends, max_intervals, _merged = merge_window_intervals(local_attn_handler, device)
-
-    token_idx = torch.arange(seq_len, device=device)
-    g = torch.searchsorted(uniq_q[:, 0].contiguous(), token_idx, right=True) - 1
-    g = g.clamp(min=0)
-    covered = (token_idx >= uniq_q[g, 0]) & (token_idx < uniq_q[g, 1])
-    q_group = torch.where(covered, g, torch.full_like(g, uniq_q.shape[0]))
-
-    # flex_attention mask_mod must be elementwise: one 1-D table per interval slot.
-    tok_starts = merged_starts[q_group]
-    tok_ends = merged_ends[q_group]
-    slot_starts = [tok_starts[:, j].contiguous() for j in range(max_intervals)]
-    slot_ends = [tok_ends[:, j].contiguous() for j in range(max_intervals)]
-
-    def mask_mod(b, h, q_idx, kv_idx):
-        allowed = (q_idx < 0) & (kv_idx < 0)
-        for s, e in zip(slot_starts, slot_ends):
-            allowed = allowed | ((kv_idx >= s[q_idx]) & (kv_idx < e[q_idx]))
-        return allowed
-
-    return BlockMask.from_kv_blocks(
-        kv_num_blocks[None, None],
-        kv_indices[None, None],
-        None,
-        None,
-        mask_mod=mask_mod,
-        seq_lengths=(seq_len, seq_len),
-    )
-
-
 def build_dataclass_from_config(dataclass_cls, config, overrides=None):
     fields = (
         {f.name for f in dataclass_cls.__dataclass_fields__.values()}
@@ -541,53 +474,24 @@ class Attention(torch.nn.Module):
         v = ModalityDispatcher.inv_permute(v, inv_permute_mapping).unsqueeze(0)
 
         sin_emb, cos_emb = rope.tensor_split(2, -1)
-        mode = os.environ.get("MAGI2_REFINER_ATTENTION", "auto").strip().lower()
-        if mode in ("ffa", "fa3") and not _REFINER_ORIG_KERNELS:
-            raise RuntimeError(f"MAGI2_REFINER_ATTENTION={mode} requires magi_attention, flash_attn and flash_attn_interface")
-        if mode in ("ffa", "fa3"):
-            q = _fa_rotary(q, cos_emb, sin_emb)
-            k = _fa_rotary(k, cos_emb, sin_emb)
-        else:
-            q = apply_rotary_emb_torch(q, cos_emb, sin_emb)
-            k = apply_rotary_emb_torch(k, cos_emb, sin_emb)
+        q = apply_rotary_emb_torch(q, cos_emb, sin_emb)
+        k = apply_rotary_emb_torch(k, cos_emb, sin_emb)
 
         q, k, v = q.to(torch.bfloat16), k.to(torch.bfloat16), v.to(torch.bfloat16)
         num_groups = self.config.num_heads_q // self.config.num_heads_kv
-        if mode in ("ffa", "fa3"):
-            if self.config.use_local_attn:
-                ffa_out = _magi_ffa(
-                    q.squeeze(0), k.squeeze(0), v.squeeze(0),
-                    local_attn_handler.q_ranges, local_attn_handler.k_ranges,
-                    local_attn_handler.attn_type_map,
-                    max_seqlen_q=local_attn_handler.max_seqlen_q,
-                    auto_range_merge=local_attn_handler.auto_range_merge,
-                    sparse_load=local_attn_handler.sparse_load,
-                    deterministic=True,
-                )
-                self_attn_out = (ffa_out[0] if isinstance(ffa_out, tuple) else ffa_out).unsqueeze(0)
-            else:
-                fa_out = _fa3_func(q, k, v)
-                self_attn_out = fa_out[0] if isinstance(fa_out, tuple) else fa_out
-        elif self.config.use_local_attn:
+        # TODO: benchmark triton block-window vs flex_attention on H20 to choose the
+        # fastest default per platform (on PPU the triton kernel is ~6x faster).
+        if self.config.use_local_attn:
             def _flex_local(qq, kk, vv):
                 cache_key = (qq.shape[1], qq.device)
                 if getattr(local_attn_handler, "_block_mask_cache_key", None) != cache_key:
-                    local_attn_handler._block_mask = _build_local_attn_block_mask(local_attn_handler, qq.shape[1], qq.device)
+                    local_attn_handler._block_mask = build_block_window_mask(local_attn_handler, qq.shape[1], qq.device)
                     local_attn_handler._block_mask_cache_key = cache_key
-                kkk, vvv = kk, vv
-                if num_groups > 1:
-                    kkk = kk.repeat_interleave(num_groups, dim=2)
-                    vvv = vv.repeat_interleave(num_groups, dim=2)
-                return local_attention_forward(
-                    qq, kkk, vvv,
-                    q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
-                    attn_mask=local_attn_handler._block_mask,
-                    use_flex=True,
-                )
+                return block_window_attn_flex(qq, kk, vv, local_attn_handler._block_mask, num_kv_groups=num_groups)
 
             def _local_window(qq, kk, vv, *patterns, **kw):
                 global _TRITON_WINDOW_FAILED
-                if mode in ("auto", "triton") and not _TRITON_WINDOW_FAILED:
+                if not _TRITON_WINDOW_FAILED:
                     try:
                         cache_key = (qq.shape[1], qq.device)
                         if getattr(local_attn_handler, "_window_tables_cache_key", None) != cache_key:
@@ -598,20 +502,15 @@ class Attention(torch.nn.Module):
                             local_attn_handler._window_tables, num_kv_groups=num_groups,
                         ).unsqueeze(0)
                     except Exception:
-                        if mode == "triton":
-                            raise
                         _TRITON_WINDOW_FAILED = True
                 return _flex_local(qq, kk, vv)
 
-            state = current_sequence_parallel_state()
-            if state is not None and state.attention_parallel:
-                self_attn_out = state.backend.forward(
-                    q, k, v, local_attention=_local_window,
-                    q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
-                    cu_seqlens=getattr(varlen_handler, "cu_seqlens_q", None),
-                )
-            else:
-                self_attn_out = _local_window(q, k, v)
+            self_attn_out = attention_forward(
+                q, k, v,
+                q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
+                cu_seqlens=getattr(varlen_handler, "cu_seqlens_q", None),
+                customized_attention_forward=_local_window,
+            )
         else:
             self_attn_out = attention_forward(
                 q, k, v,
@@ -834,10 +733,12 @@ class PostAdapter(torch.nn.Module):
         self.final_linear_audio = nn.Linear(config.hidden_size, config.audio_in_channels, bias=False, dtype=torch.float32)
 
     def forward(self, x: torch.Tensor, video_mask: torch.Tensor, audio_mask: torch.Tensor) -> torch.Tensor:
-        x_video = x[video_mask]
+        # The MLP returns fp32, so the residual stream arrives fp32; align to the
+        # bf16 trunk before the output projections.
+        x_video = x[video_mask].to(torch.bfloat16)
         x_video = self.final_norm_video(x_video)
         x_video = self.final_linear_video(x_video)
-        x_audio = x[audio_mask]
+        x_audio = x[audio_mask].to(torch.bfloat16)
         x_audio = self.final_norm_audio(x_audio)
         x_audio = self.final_linear_audio(x_audio)
         x_out = torch.zeros(x.shape[0], max(self.config.video_in_channels, self.config.audio_in_channels), device=x.device, dtype=x.dtype)

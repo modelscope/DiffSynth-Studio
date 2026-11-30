@@ -13,7 +13,6 @@ import torch.nn.functional as F
 from einops import rearrange, repeat
 
 from ..core.attention import attention_forward
-from ..core.attention.flex_attention import FLEX_ATTN_AVAILABLE
 from ..core.distributed.ep import HeadShardedMoEMixin, expert_parallel_recipe, iter_head_chunks
 from ..core.distributed.sp_hooks import SequenceParallelScope
 from ..core.distributed.sp_state import current_sequence_parallel_state
@@ -22,18 +21,16 @@ from ..core.gradient import gradient_checkpoint_forward
 
 try:
     from flash_attn_interface import flash_attn_3_cuda as _fa3_cuda
-    from magi_attn_extensions.fa3_interface_with_sink import FA3VarlenFuncWithSink as _FA3VarlenSink
     FA3_SINK_AVAILABLE = True
 except Exception:
     _fa3_cuda = None
-    _FA3VarlenSink = None
     FA3_SINK_AVAILABLE = False
 
 from . import magi2_triton_kernels as _tk
 from . import magi2_flash_mh_moe as _fmoe
 
 
-def _use_orig(x: torch.Tensor) -> bool:
+def _use_triton_kernels(x: torch.Tensor) -> bool:
     return x.is_cuda and not torch.is_grad_enabled()
 
 
@@ -170,7 +167,7 @@ class MultiModalityRMSNorm(nn.Module):
             return self.forward_single_expert(x, target_dtype)
 
     def forward_multi_experts(self, x: torch.Tensor, modality_dispatcher: ModalityDispatcher, target_dtype: torch.dtype | None = None) -> torch.Tensor:
-        if _use_orig(x):
+        if _use_triton_kernels(x):
             out_dtype = target_dtype if target_dtype is not None else x.dtype
             return _tk._grouped_multi_head_rms_norm_triton(
                 x=x, weight=self.weight, num_groups=self.num_modality, num_heads=self.num_patterns,
@@ -190,7 +187,7 @@ class MultiModalityRMSNorm(nn.Module):
         return t.to(out_dtype)
 
     def forward_single_expert(self, x: torch.Tensor, target_dtype: torch.dtype | None = None) -> torch.Tensor:
-        if _use_orig(x) and self.num_patterns > 1:
+        if _use_triton_kernels(x) and self.num_patterns > 1:
             out_dtype = target_dtype if target_dtype is not None else x.dtype
             return _tk._multi_head_rms_norm_triton(
                 x=x, weight=self.weight, num_heads=self.num_patterns, head_dim=self.dim,
@@ -431,7 +428,7 @@ def _sigmoid_affine(
     sigmoid_scale: float,
     out_dtype: torch.dtype,
 ) -> torch.Tensor:
-    if _use_orig(x):
+    if _use_triton_kernels(x):
         return _tk._triton_sigmoid_affine_forward(x, alpha, bias, matmul_scale, sigmoid_scale, out_dtype)
     return (sigmoid_scale * torch.sigmoid(alpha * matmul_scale * x + bias.unsqueeze(0))).to(out_dtype)
 
@@ -453,14 +450,14 @@ def _sinkhorn_knopp_affine(
     sk_eps: float,
     out_dtype: torch.dtype,
 ) -> torch.Tensor:
-    if _use_orig(x):
+    if _use_triton_kernels(x):
         return _tk._triton_sinkhorn_knopp_affine_forward(x, alpha, bias, matmul_scale, num_sk_iters, sk_eps, out_dtype)
     h = alpha * matmul_scale * x.to(torch.float32) + bias.unsqueeze(0).to(torch.float32)
     return _sinkhorn_knopp(h, num_sk_iters, sk_eps).to(out_dtype)
 
 
 def _apply_hpre(h_pre: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-    if _use_orig(x):
+    if _use_triton_kernels(x):
         return _tk._triton_apply_hpre_forward(h_pre, x)
     return torch.einsum("tn,tnc->tc", h_pre, x)
 
@@ -471,7 +468,7 @@ def _hyper_connect(
     h_post: torch.Tensor,
     h_res: torch.Tensor,
 ) -> torch.Tensor:
-    if _use_orig(res):
+    if _use_triton_kernels(res):
         return _tk._triton_hyper_connect_forward(res, out, h_post, h_res)
     out_mstream = torch.einsum("tn,tc->tnc", h_post, out)
     mixed_res = torch.einsum("tij,tjc->tic", h_res, res)
@@ -577,92 +574,6 @@ def _varlen_cu_seqlens(varlen_handler, seqlen: int, device) -> torch.Tensor:
     return varlen_handler.cu_seqlens_q
 
 
-def _attention_with_sink_flex(
-    q: torch.Tensor,
-    k: torch.Tensor,
-    v: torch.Tensor,
-    cu_seqlens: torch.Tensor,
-    sinks: Optional[torch.Tensor],
-    softcap: float,
-) -> torch.Tensor:
-    # One extra K/V token (k=0, v=0) per segment whose score is forced to the
-    # per-head sink value: softmax denominator gains exp(sink_h) while the
-    # numerator is unchanged, i.e. out * sigmoid(lse - sink).
-    seqlen, num_heads, head_dim = q.shape
-    bounds = cu_seqlens.tolist()
-    outs = []
-    for start, stop in zip(bounds[:-1], bounds[1:]):
-        length = stop - start
-        if length == 0:
-            continue
-        q_seg = q[start:stop].unsqueeze(0)
-        k_seg = k[start:stop]
-        v_seg = v[start:stop]
-        if sinks is not None:
-            sink_k = torch.zeros(1, num_heads, head_dim, dtype=k.dtype, device=k.device)
-            sink_v = torch.zeros(1, num_heads, head_dim, dtype=v.dtype, device=v.device)
-            k_seg = torch.cat([k_seg, sink_k], dim=0)
-            v_seg = torch.cat([v_seg, sink_v], dim=0)
-        k_seg = k_seg.unsqueeze(0)
-        v_seg = v_seg.unsqueeze(0)
-
-        if sinks is not None:
-            sink_scores = sinks[0]
-
-            def score_mod(score, b, h, q_idx, kv_idx):
-                if softcap > 0:
-                    score = softcap * torch.tanh(score / softcap)
-                return torch.where(kv_idx == length, sink_scores[h].to(score.dtype), score)
-        else:
-            score_mod = None
-            if softcap > 0:
-                def score_mod(score, b, h, q_idx, kv_idx):
-                    return softcap * torch.tanh(score / softcap)
-
-        out_seg = attention_forward(
-            q_seg, k_seg, v_seg,
-            q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d",
-            out_pattern="b s n d",
-            use_flex=True, score_mod=score_mod,
-        )
-        outs.append(out_seg.squeeze(0))
-    return torch.cat(outs, dim=0)
-
-
-def _attention_with_sink_torch(
-    q: torch.Tensor,
-    k: torch.Tensor,
-    v: torch.Tensor,
-    cu_seqlens: torch.Tensor,
-    sinks: Optional[torch.Tensor],
-    softcap: float,
-    q_chunk: int = 256,
-) -> torch.Tensor:
-    seqlen, num_heads, head_dim = q.shape
-    scale = head_dim**-0.5
-    bounds = cu_seqlens.tolist()
-    out = torch.empty(seqlen, num_heads, head_dim, dtype=q.dtype, device=q.device)
-    for start, stop in zip(bounds[:-1], bounds[1:]):
-        length = stop - start
-        if length == 0:
-            continue
-        qf = q[start:stop].float().permute(1, 0, 2)
-        kf = k[start:stop].float().permute(1, 0, 2)
-        vf = v[start:stop].float().permute(1, 0, 2)
-        sink_col = sinks[0].float().view(num_heads, 1, 1) if sinks is not None else None
-        for c0 in range(0, length, q_chunk):
-            c1 = min(c0 + q_chunk, length)
-            scores = torch.matmul(qf[:, c0:c1], kf.transpose(-1, -2)) * scale
-            if softcap > 0:
-                scores = softcap * torch.tanh(scores / softcap)
-            if sink_col is not None:
-                scores = torch.cat([scores, sink_col.expand(num_heads, c1 - c0, 1)], dim=-1)
-            probs = torch.softmax(scores, dim=-1)
-            o = torch.matmul(probs[..., :length], vf)
-            out[start + c0 : start + c1] = o.permute(1, 0, 2).to(q.dtype)
-    return out
-
-
 def _attention_with_sink_fa3(q, k, v, cu_seqlens, sinks, softcap):
     max_seqlen = int((cu_seqlens[1:] - cu_seqlens[:-1]).max().item())
     softmax_scale = q.shape[-1] ** -0.5
@@ -674,8 +585,37 @@ def _attention_with_sink_fa3(q, k, v, cu_seqlens, sinks, softcap):
         softmax_scale, False, -1, -1, 0, softcap, True, None, 1, None, 0,
     )
     if sinks is not None:
-        out, _ = _FA3VarlenSink.correct_out_lse_with_sink(out=out, lse=softmax_lse, sink=sinks.float(), sink_layout="sh")
+        # Sink LSE correction (same math as orig correct_out_lse_with_sink):
+        # out *= sigmoid(LSE - sink); lse is [H, T], sinks [1, H].
+        corr = torch.sigmoid(softmax_lse - sinks[0].float().unsqueeze(-1))
+        out = (out * corr.transpose(0, 1).unsqueeze(-1)).to(out.dtype)
     return out
+
+
+def _attention_with_sink_sdpa(q, k, v, cu_seqlens, sinks, softcap):
+    # Sink is an LSE correction decoupled from the attention kernel: sdpa's flash
+    # backend returns the LSE, then out *= sigmoid(LSE - sink) (same math as the
+    # FA3 correct_out_lse_with_sink path). Portable, no vendor FA3 wheel needed.
+    if softcap > 0:
+        raise RuntimeError("sdpa sink path does not support softcap")
+    num_heads, num_kv = q.shape[1], k.shape[1]
+    bounds = cu_seqlens.tolist()
+    outs = []
+    for start, stop in zip(bounds[:-1], bounds[1:]):
+        if stop == start:
+            continue
+        qq = q[start:stop].transpose(0, 1).unsqueeze(0)
+        kk = k[start:stop].transpose(0, 1).unsqueeze(0)
+        vv = v[start:stop].transpose(0, 1).unsqueeze(0)
+        if num_kv != num_heads:
+            g = num_heads // num_kv
+            kk = kk.repeat_interleave(g, dim=1)
+            vv = vv.repeat_interleave(g, dim=1)
+        out, lse, *_ = torch.ops.aten._scaled_dot_product_flash_attention(qq, kk, vv, 0.0, False)
+        if sinks is not None:
+            out = out * torch.sigmoid(lse - sinks[0].view(1, num_heads, 1)).unsqueeze(-1)
+        outs.append(out.squeeze(0).transpose(0, 1))
+    return torch.cat(outs, dim=0)
 
 
 def flash_attn_with_sink(
@@ -690,36 +630,12 @@ def flash_attn_with_sink(
     if attn_sinks is not None and attn_sinks.numel() == 0:
         attn_sinks = None
     cu_seqlens = _varlen_cu_seqlens(varlen_handler, q.shape[0], q.device)
-    # Portable by default: FA3 is an opt-in exact mode for bit-exact regression.
-    mode = os.environ.get("MAGI2_SINK_ATTENTION", "auto").strip().lower()
-    if mode == "fa3" or (mode == "auto" and FA3_SINK_AVAILABLE):
-        if not FA3_SINK_AVAILABLE:
-            raise RuntimeError("MAGI2_SINK_ATTENTION=fa3 requires flash_attn_interface and magi_attn_extensions")
+    # Prefer FA3 (orig-exact); fall back to portable sdpa+LSE-sink when unavailable.
+    if FA3_SINK_AVAILABLE:
         return _attention_with_sink_fa3(q, k, v, cu_seqlens, attn_sinks, attn_softcap)
-    if mode in ("auto", "flex") and FLEX_ATTN_AVAILABLE and (mode == "flex" or _flex_sink_probe()):
-        return _attention_with_sink_flex(q, k, v, cu_seqlens, attn_sinks, attn_softcap)
-    if mode == "flex":
-        raise RuntimeError("MAGI2_SINK_ATTENTION=flex requires a working flex_attention")
-    return _attention_with_sink_torch(q, k, v, cu_seqlens, attn_sinks, attn_softcap)
-
-
-_flex_sink_probe_result = None
-
-
-def _flex_sink_probe() -> bool:
-    """One-shot compile probe so `auto` degrades to the torch path on platforms
-    where flex_attention cannot compile (e.g. some non-NVIDIA accelerators)."""
-    global _flex_sink_probe_result
-    if _flex_sink_probe_result is None:
-        try:
-            dev = torch.device("cuda")
-            q = torch.randn(8, 4, 64, device=dev, dtype=torch.bfloat16)
-            cu = torch.tensor([0, 4, 8], device=dev, dtype=torch.int32)
-            _attention_with_sink_flex(q, q, q, cu, torch.zeros(1, 4, device=dev), -1.0)
-            _flex_sink_probe_result = True
-        except Exception:
-            _flex_sink_probe_result = False
-    return _flex_sink_probe_result
+    if attn_softcap > 0:
+        raise RuntimeError("sink attention softcap>0 requires FA3")
+    return _attention_with_sink_sdpa(q, k, v, cu_seqlens, attn_sinks, attn_softcap)
 
 
 @dataclass
@@ -814,22 +730,24 @@ class Attention(nn.Module):
 
     def _sink_attention(self, q, k, v, varlen_handler):
         state = current_sequence_parallel_state()
-        if state is None or not state.attention_parallel:
-            return flash_attn_with_sink(q, k, v, varlen_handler, self.config.attn_softcap, self.sinks)
-        rank = parallel_context.get_sequence_rank()
-        sp_size = parallel_context.get_sequence_world_size()
-        h_local = self.sinks.shape[1] // sp_size
-        sinks_local = self.sinks[:, rank * h_local:(rank + 1) * h_local]
+        if state is not None and state.attention_parallel:
+            rank = parallel_context.get_sequence_rank()
+            sp_size = parallel_context.get_sequence_world_size()
+            h_local = self.sinks.shape[1] // sp_size
+            sinks = self.sinks[:, rank * h_local:(rank + 1) * h_local]
+        else:
+            sinks = self.sinks
 
         def local_attn(q, k, v, *patterns, **kw):
             return flash_attn_with_sink(
-                q, k, v, varlen_handler, self.config.attn_softcap, sinks_local,
+                q, k, v, varlen_handler, self.config.attn_softcap, sinks,
             ).unsqueeze(0)
 
-        return state.backend.forward(
-            q, k, v, local_attention=local_attn,
+        return attention_forward(
+            q, k, v,
             q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
             cu_seqlens=getattr(varlen_handler, "cu_seqlens_q", None),
+            customized_attention_forward=local_attn,
         ).squeeze(0)
 
 
@@ -1044,7 +962,7 @@ class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
         gate = self.gate.view(num_heads, self.num_experts, self.d_head).float()
         router_logits = torch.einsum("shd,hed->hse", x_heads.float(), gate)
         expert_bias = self.router.expert_bias.view(num_heads, self.num_experts)
-        _topk_fn = _fmoe.compute_topk_probs_and_indices if _use_orig(x_heads) else compute_topk_probs_and_indices
+        _topk_fn = _fmoe.compute_topk_probs_and_indices if _use_triton_kernels(x_heads) else compute_topk_probs_and_indices
         topk_probs, topk_indices = _topk_fn(
             router_logits=router_logits,
             top_k=self.topk,
@@ -1087,7 +1005,7 @@ class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
         W_up: torch.Tensor,
         W_down: torch.Tensor,
     ) -> torch.Tensor:
-        if _use_orig(x_heads):
+        if _use_triton_kernels(x_heads):
             gather_ids, probs, expert_offsets = _fmoe.flash_mh_moe_global_sort(topk_probs=topk_probs, topk_indices=topk_indices, num_experts=self.num_experts)
             return _fmoe.flash_mh_moe_fwd(
                 x=x_heads, gather_ids=gather_ids, probs=probs, expert_offsets=expert_offsets,
@@ -1333,7 +1251,7 @@ class AttentionSinksConfig:
 
 
 @dataclass
-class ModelConfig:
+class Magi2PreviewConfig:
     num_layers: int = 40
     hidden_size: int = 3072
     head_dim: int = 128
@@ -1359,7 +1277,7 @@ class ModelConfig:
 
 
 class TransformerLayer(nn.Module):
-    def __init__(self, model_config: ModelConfig, layer_idx: int) -> None:
+    def __init__(self, model_config: Magi2PreviewConfig, layer_idx: int) -> None:
         super().__init__()
         num_modality = 3 if layer_idx in model_config.mm_layers else 1
         self.config_mhc = model_config.mhc_config
@@ -1415,7 +1333,7 @@ class TransformerLayer(nn.Module):
             )
         self._init_mhc(model_config, num_modality)
 
-    def _init_mhc(self, model_config: ModelConfig, num_modality: int) -> None:
+    def _init_mhc(self, model_config: Magi2PreviewConfig, num_modality: int) -> None:
         n = self.config_mhc.num_stream
         c = model_config.hidden_size
         dtype = torch.float32
@@ -1511,7 +1429,7 @@ class TransformerLayer(nn.Module):
 
 
 class TransformerBlock(nn.Module):
-    def __init__(self, model_config: ModelConfig) -> None:
+    def __init__(self, model_config: Magi2PreviewConfig) -> None:
         super().__init__()
         self.layers = nn.ModuleList([TransformerLayer(model_config, i) for i in range(model_config.num_layers)])
 
@@ -1567,7 +1485,7 @@ def _initialize_magi2_skip_load_weights(module: nn.Module) -> None:
                         parameter.zero_()
 
 
-def _validate_inference_model_config(model_config: ModelConfig) -> None:
+def _validate_inference_model_config(model_config: Magi2PreviewConfig) -> None:
     if not model_config.mhc_config.enable:
         raise ValueError("MAGI-2 inference expects mhc_config.enable=true.")
     if not model_config.attn_sinks.enable:
@@ -1607,7 +1525,7 @@ class Magi2PreviewDiT(nn.Module):
         split_merge_intermediate_size: Optional[int] = None,
     ) -> None:
         super().__init__()
-        model_config = ModelConfig(
+        model_config = Magi2PreviewConfig(
             num_layers=num_layers,
             hidden_size=hidden_size,
             head_dim=head_dim,
@@ -1699,6 +1617,10 @@ class Magi2PreviewDiT(nn.Module):
         return x_out
 
 
+# TODO: generalize into core SP support — model-level scope with a shared sharding
+# plan for aligned inputs, local state rebuild (e.g. ModalityDispatcher), and
+# shard-once/gather-once around global attention — so custom installers like this
+# (and the refiner twin) become unnecessary.
 def _install_magi2_preview_sp(model, parallel_config):
     """Model-forward SP scope: shard token-aligned inputs, rebuild the modality
     dispatcher locally inside forward, gather the output."""

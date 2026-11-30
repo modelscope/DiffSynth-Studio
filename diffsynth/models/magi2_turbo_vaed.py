@@ -560,8 +560,8 @@ class Magi2TurboVAED(nn.Module):
         assert isinstance(scale[0], torch.Tensor), "scale[0] must be a tensor"
         z = z / scale[1].view(1, self.z_dim, 1, 1, 1).to(z.device) + scale[0].view(1, self.z_dim, 1, 1, 1).to(z.device)
         z = z.to(z_dtype)
-        first_chunk_size = int(os.environ.get("MAGI2_DECODE_FIRST_CHUNK", self.first_chunk_size))
-        step = int(os.environ.get("MAGI2_DECODE_STEP", self.step_size))
+        first_chunk_size = self.first_chunk_size
+        step = self.step_size
         num_overlap_pixel_frames = 1 * self.temporal_compression_ratio
         _, _, num_frames, _, _ = z.shape
         num_padding_frames = 0
