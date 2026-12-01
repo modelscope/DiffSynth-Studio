@@ -33,15 +33,19 @@ class ParallelContext:
         return self.cfg
 
     def get_sequence_rank(self) -> int:
+        """This rank's index within the sequence axis, or 0 when it is off."""
         return 0 if self.sequence is None else dist.get_rank(self.sequence)
 
     def get_sequence_world_size(self) -> int:
+        """The sequence axis rank count, or 1 when it is off."""
         return 1 if self.sequence is None else dist.get_world_size(self.sequence)
 
     def get_cfg_rank(self) -> int:
+        """This rank's index within the CFG axis, or 0 when it is off."""
         return 0 if self.cfg is None else dist.get_rank(self.cfg)
 
     def get_cfg_world_size(self) -> int:
+        """The CFG axis rank count, or 1 when it is off."""
         return 1 if self.cfg is None else dist.get_world_size(self.cfg)
 
     def get_expert_group(self) -> dist.ProcessGroup | None:
@@ -49,9 +53,11 @@ class ParallelContext:
         return self.expert
 
     def get_expert_rank(self) -> int:
+        """This rank's index within its expert group, or 0 when EP is off."""
         return 0 if self.expert is None else dist.get_rank(self.expert)
 
     def get_expert_world_size(self) -> int:
+        """The expert group rank count, or 1 when EP is off."""
         return 1 if self.expert is None else dist.get_world_size(self.expert)
 
     def get_fsdp_mesh(self):
@@ -91,15 +97,10 @@ class ParallelContext:
         if ep_size > 1:
             if sp_size % ep_size != 0:
                 raise ValueError(f"sequence size {sp_size} must be divisible by ep_size {ep_size}")
-            # Contiguous rank chunks inside each sequence group; every rank enters
-            # every new_group call of its own sequence group.
-            seq_ranks = dist.get_process_group_ranks(self.sequence) if self.sequence is not None else list(range(world_size))
-            my_rank = dist.get_rank(self.world)
-            for start in range(0, len(seq_ranks), ep_size):
-                chunk = seq_ranks[start:start + ep_size]
-                group = dist.new_group(ranks=chunk)
-                if my_rank in chunk:
-                    self.expert = group
+            # EP = contiguous ep_size chunks of each sequence group; new_group is collective, so every rank enters every call.
+            seq_ranks = dist.get_process_group_ranks(self.mesh["sequence"].get_group())
+            groups = [dist.new_group(ranks=seq_ranks[i:i + ep_size]) for i in range(0, sp_size, ep_size)]
+            self.expert = groups[seq_ranks.index(dist.get_rank(self.world)) // ep_size]
 
     def clear(self):
         self.world = self.sequence = self.cfg = self.expert = self.mesh = None

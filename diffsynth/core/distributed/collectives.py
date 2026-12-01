@@ -73,32 +73,6 @@ class _AllToAll4D(torch.autograd.Function):
         return _all_to_all_4d(grad, ctx.gather_dim, ctx.scatter_dim, ctx.group), None, None, None
 
 
-def all_to_all_head_shard(tensor: torch.Tensor, group: dist.ProcessGroup) -> torch.Tensor:
-    """Equal-split all-to-all on dim 0 (EP head dispatch/combine).
-
-    The exchange is its own inverse pattern, so backward is the same call.
-    """
-    return _AllToAllHeadShard.apply(tensor, group)
-
-
-class _AllToAllHeadShard(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, tensor, group):
-        ctx.group = group
-        world_size = dist.get_world_size(group)
-        if world_size == 1:
-            return tensor
-        if tensor.shape[0] % world_size != 0:
-            raise ValueError(f"cannot split dim 0 of size {tensor.shape[0]} across {world_size} ranks")
-        recv = torch.empty_like(tensor)
-        dist.all_to_all_single(recv, tensor.contiguous(), group=group)
-        return recv
-
-    @staticmethod
-    def backward(ctx, grad):
-        return _AllToAllHeadShard.apply(grad, ctx.group), None
-
-
 def all_gather_sequence(tensor: torch.Tensor, dim: int, group: dist.ProcessGroup) -> torch.Tensor:
     """Concatenate sequence shards in group-rank order."""
     return _AllGatherSequence.apply(tensor, dim, group)

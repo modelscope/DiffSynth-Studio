@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from einops import rearrange, repeat
 
 from ..core.attention import attention_forward
-from ..core.distributed.ep import HeadShardedMoEMixin, expert_parallel_recipe, iter_head_chunks
+from ..core.distributed.ep import HeadShardedMoEMixin
 from ..core.distributed.sp_hooks import sequence_parallel_recipe
 from ..core.distributed.sp_state import current_sequence_parallel_state
 from ..core.distributed.context import parallel_context
@@ -595,7 +595,7 @@ def _attention_with_sink_sdpa(q, k, v, cu_seqlens, sinks, softcap):
         raise RuntimeError("sdpa sink path does not support softcap")
     num_heads, num_kv = q.shape[1], k.shape[1]
     bounds = cu_seqlens.tolist()
-    outs = []
+    out = torch.zeros_like(q)
     for start, stop in zip(bounds[:-1], bounds[1:]):
         if stop == start:
             continue
@@ -606,11 +606,11 @@ def _attention_with_sink_sdpa(q, k, v, cu_seqlens, sinks, softcap):
             g = num_heads // num_kv
             kk = kk.repeat_interleave(g, dim=1)
             vv = vv.repeat_interleave(g, dim=1)
-        out, lse, *_ = torch.ops.aten._scaled_dot_product_flash_attention(qq, kk, vv, 0.0, False)
+        seg, lse, *_ = torch.ops.aten._scaled_dot_product_flash_attention(qq, kk, vv, 0.0, False)
         if sinks is not None:
-            out = out * torch.sigmoid(lse - sinks[0].view(1, num_heads, 1)).unsqueeze(-1)
-        outs.append(out.squeeze(0).transpose(0, 1))
-    return torch.cat(outs, dim=0)
+            seg = seg * torch.sigmoid(lse - sinks[0].view(1, num_heads, 1)).unsqueeze(-1)
+        out[start:stop] = seg.squeeze(0).transpose(0, 1)
+    return out
 
 
 def flash_attn_with_sink(
@@ -627,6 +627,11 @@ def flash_attn_with_sink(
     cu_seqlens = _varlen_cu_seqlens(varlen_handler, q.shape[0], q.device)
     # Prefer FA3 (orig-exact); fall back to portable sdpa+LSE-sink when unavailable.
     if FA3_SINK_AVAILABLE:
+        # FA3 needs cu_seqlens[-1] == total tokens; cover an SP padded tail with a
+        # trailing zero segment so the output keeps the padded length (block-diagonal
+        # varlen keeps real segments unaffected). sdpa already zero-fills the tail.
+        if int(cu_seqlens[-1]) < q.shape[0]:
+            cu_seqlens = torch.cat([cu_seqlens, cu_seqlens.new_tensor([q.shape[0]])])
         return _attention_with_sink_fa3(q, k, v, cu_seqlens, attn_sinks, attn_softcap)
     if attn_softcap > 0:
         raise RuntimeError("sink attention softcap>0 requires FA3")
@@ -908,6 +913,18 @@ def mh_moe_fwd_torch(
     return y.view_as(x)
 
 
+def iter_head_chunks(num_local_heads: int, num_experts: int, max_flatten_experts: int):
+    """Balanced head chunks keeping chunk_heads*E <= limit (MoE kernel ceilings)."""
+    if max_flatten_experts <= 0 or num_local_heads * num_experts <= max_flatten_experts:
+        yield 0, num_local_heads
+        return
+    per_chunk = max(1, max_flatten_experts // num_experts)
+    n_chunks = (num_local_heads + per_chunk - 1) // per_chunk
+    per_chunk = (num_local_heads + n_chunks - 1) // n_chunks
+    for start in range(0, num_local_heads, per_chunk):
+        yield start, min(start + per_chunk, num_local_heads)
+
+
 @dataclass
 class CoreMultiHeadMoEConfig:
     hidden_size: int
@@ -924,22 +941,21 @@ class CoreMultiHeadMoEConfig:
     max_flatten_experts: int = 0
 
 
-@expert_parallel_recipe({
-    "gate": 0, "W_gate": 0, "W_up": 0, "W_down": 0,
-    "router.expert_bias": 0, "router.expert_bias_ema": 0,
-})
 class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
-    def __init__(self, config: CoreMultiHeadMoEConfig) -> None:
+    def __init__(self, config: CoreMultiHeadMoEConfig, ep_size: int = 1) -> None:
         super().__init__()
         if config.hidden_size % config.num_heads != 0:
             raise ValueError("hidden_size must be divisible by num_heads")
+        if config.num_heads % ep_size != 0:
+            raise ValueError("num_heads must be divisible by ep_size")
         self.config = config
         self.num_heads = config.num_heads
         self.num_experts = config.num_experts
         self.topk = config.top_k
         self.d_head = config.hidden_size // config.num_heads
         self.d_expert = config.expert_intermediate_size
-        self.flatten_num_experts = self.num_heads * self.num_experts
+        # num_heads stays full (initial view / head_dim); only expert weight rows are local.
+        self.flatten_num_experts = (self.num_heads // ep_size) * self.num_experts
 
         self.gate = nn.Parameter(torch.empty(self.flatten_num_experts, self.d_head, dtype=torch.float32))
         self.W_gate = nn.Parameter(torch.empty(self.flatten_num_experts, self.d_head, self.d_expert, dtype=config.params_dtype))
@@ -950,6 +966,27 @@ class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
         # they are EMA statistics, never trained by gradient.
         self.router.expert_bias = nn.Parameter(torch.zeros(self.flatten_num_experts, dtype=torch.float32), requires_grad=False)
         self.router.expert_bias_ema = nn.Parameter(torch.zeros(self.flatten_num_experts, dtype=torch.float32), requires_grad=False)
+
+    @property
+    def ep_num_heads(self) -> int:
+        return self.num_heads
+
+    @property
+    def ep_num_experts(self) -> int:
+        return self.num_experts
+
+    def from_pure(self, ep_size: int) -> "CoreMultiHeadMoE":
+        return type(self)(self.config, ep_size=ep_size)
+
+    # MAGI-2 checkpoint layout: expert weights flattened head-major (head*expert rows),
+    # sharded on dim 0 by contiguous head run. This layout knowledge is model-specific.
+    _EP_SHARD_NAMES = ("gate", "W_gate", "W_up", "W_down", "router.expert_bias", "router.expert_bias_ema")
+
+    def _ep_row_range(self) -> tuple[int, int]:
+        ep_size = parallel_context.get_expert_world_size()
+        rows = (self.num_heads // ep_size) * self.num_experts
+        rank = parallel_context.get_expert_rank()
+        return rank * rows, (rank + 1) * rows
 
     def _route(self, x_heads: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         num_heads = x_heads.size(1)
@@ -1018,12 +1055,12 @@ class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
 
     def _forward_impl(self, x: torch.Tensor) -> torch.Tensor:
         x_heads = x.view(-1, self.num_heads, self.d_head)
-        if self.ep_state is not None:
-            x_heads = self.ep_dispatch(x_heads)
+        if self.ep_sharded:
+            x_heads = self.ep_dispatch(x_heads.unsqueeze(0)).squeeze(0)
         topk_probs, topk_indices = self._route(x_heads)
         out = self._flash_forward(x_heads, topk_probs, topk_indices)
-        if self.ep_state is not None:
-            out = self.ep_combine(out)
+        if self.ep_sharded:
+            out = self.ep_combine(out.unsqueeze(0)).squeeze(0)
         return out.reshape(-1, self.num_heads * self.d_head)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -1558,6 +1595,17 @@ class Magi2PreviewDiT(nn.Module):
 
     def initialize_for_skip_load(self) -> None:
         _initialize_magi2_skip_load_weights(self)
+
+    def ep_disk_ranges(self) -> dict:
+        # EP key -> this rank's (start, stop) rows, for SliceDiskMap byte-range reads.
+        ranges = {}
+        for prefix, module in self.named_modules():
+            if getattr(module, "ep_sharded", False):
+                start, stop = module._ep_row_range()
+                for name in module._EP_SHARD_NAMES:
+                    key = f"{prefix}.{name}" if prefix else name
+                    ranges[key] = (start, stop)
+        return ranges
 
     def forward(
         self,

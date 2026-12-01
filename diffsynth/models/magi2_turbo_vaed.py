@@ -74,12 +74,8 @@ class RMSNorm(nn.Module):
         variance = hidden_states.to(torch.float32).pow(2).mean(1, keepdim=True)
         hidden_states = hidden_states * torch.rsqrt(variance + self.eps)
         if self.weight is not None:
-            if self.weight.dtype in [torch.float16, torch.bfloat16]:
-                hidden_states = hidden_states.to(self.weight.dtype)
             hidden_states = hidden_states * self.weight
-        else:
-            hidden_states = hidden_states.to(input_dtype)
-        return hidden_states
+        return hidden_states.to(input_dtype)
 
 
 class TurboVAEDConv2dSplitUpsampler(nn.Module):
@@ -150,9 +146,6 @@ class TurboVAEDCausalConv3d(nn.Module):
         )
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        # Align to weight dtype (orig convs run bf16); fp32 inputs here would
-        # double 1080p decode intermediates past 96GB.
-        hidden_states = hidden_states.to(self.conv.weight.dtype)
         time_kernel_size = self.kernel_size[0]
         if time_kernel_size > 1:
             pad_left = hidden_states[:, :, :1, :, :].repeat((1, 1, (time_kernel_size - 1) // 2, 1, 1))
@@ -196,9 +189,6 @@ class TurboVAEDCausalDepthwiseSeparableConv3d(nn.Module):
         self.pointwise_conv = nn.Conv3d(in_channels, out_channels, kernel_size=1)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        # Align to weight dtype (orig convs run bf16); fp32 inputs here would
-        # double 1080p decode intermediates past 96GB.
-        hidden_states = hidden_states.to(self.conv.weight.dtype)
         time_kernel_size = self.kernel_size[0]
         if time_kernel_size > 1:
             pad_count = (time_kernel_size - 1) // 2
@@ -603,7 +593,4 @@ class Magi2TurboVAED(nn.Module):
         return out
 
     def decode(self, z: torch.Tensor, output_offload: bool = False):
-        device = next(self.parameters()).device
-        if z.device != device:
-            z = z.to(device)
         return self._sliding_window_decode(z, output_offload=output_offload)

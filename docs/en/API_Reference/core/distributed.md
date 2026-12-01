@@ -75,6 +75,8 @@ destroy_parallel()                               # Release the communicator crea
 | `get_cfg_group()` | The CFG axis group; `None` when that axis is off |
 | `get_sequence_rank()` / `get_sequence_world_size()` | This process's index within the sequence axis / that axis's rank count; `0` / `1` when the axis is off |
 | `get_cfg_rank()` / `get_cfg_world_size()` | The same for the CFG axis |
+| `get_expert_group()` / `get_expert_rank()` / `get_expert_world_size()` | The EP axis (a sub-chunk of the SP group); `None` / `0` / `1` when EP is off |
+| `get_fsdp_mesh()` / `get_fsdp_rank()` | The sequence sub-mesh used by FSDP and this process's index within it; `None` / `0` when there is no multi-rank sub-mesh |
 
 **A disabled axis has group `None`**, not a group containing only this process. To test whether an axis is usable, check the group for `None`.
 
@@ -86,18 +88,61 @@ destroy_parallel()                               # Release the communicator crea
 
 `init_parallel` is called internally by a pipeline's `from_pretrained(..., parallel_config=...)`.
 
-### How the Axes Are Laid Out
+### How the Axes Are Laid Out and Composed
 
-With both axes on, a named-dimension `DeviceMesh` divides the ranks in the order `("cfg", "sequence")`:
+The four axes fall into two classes by whether they are independent:
+
+* **Independent axes**: `CFG` and `SP`. They are the two `DeviceMesh` dimensions and **their product fixes the world size**: `world_size = cfg_size × sp_size`.
+* **Derived axes**: `EP` and `FSDP`. They **reuse the SP axis's ranks and add no world size**; both are derived inside the SP group.
+
+```
+world = CFG × SP                      ← only these two independent axes multiply
+├─ CFG group (outer, mesh["cfg"])       positive/negative branches, size = cfg_size
+└─ SP group  (inner, mesh["sequence"])  tokens, size = sp_size
+     ├─ EP group  contiguous sub-chunks of SP   experts, sp_size % ep_size == 0
+     └─ FSDP      = the SP group itself          parameters, reuses the sequence sub-mesh
+```
+
+The two independent axes are divided by a named-dimension `DeviceMesh` in the order `("cfg", "sequence")`:
 
 * **The sequence axis is innermost** and gets adjacent ranks. It performs an all-to-all at every block, so it communicates most often.
 * **The CFG axis is outer** and its ranks are strided. It exchanges one prediction per step.
 
-`world_size = cfg_size × sp_size`. With 8 GPUs and `cfg_size=2`, the sequence axis is `[0,1,2,3]` and `[4,5,6,7]`, and the CFG axis is `[0,4]`, `[1,5]`, `[2,6]`, `[3,7]`.
-
-When only one axis has size above 1, that axis spans every rank and uses the world group directly, without creating sub-groups.
+With 8 GPUs and `cfg_size=2`, the sequence axis is `[0,1,2,3]` and `[4,5,6,7]`, and the CFG axis is `[0,4]`, `[1,5]`, `[2,6]`, `[3,7]`. When only one axis has size above 1, that axis spans every rank and uses the world group directly, without creating sub-groups.
 
 The layout is built once in `init_parallel`; reaching an axis afterwards is a lookup. Each rank receives the sub-group **it belongs to** — `DeviceMesh` selects it by this process's global rank, so callers need no test of their own.
+
+| Axis | Accessors | Relation to SP | What it shards |
+| --- | --- | --- | --- |
+| EP | `get_expert_group()` / `get_expert_rank()` / `get_expert_world_size()` | **Proper subset**: SP ranks split evenly into `sp_size / ep_size` chunks of `ep_size` ranks each | MoE experts (sharded by head) |
+| FSDP | `get_fsdp_mesh()` / `get_fsdp_rank()` | **Same group**: uses the `mesh["sequence"]` sub-mesh directly, the same ranks as SP | Model parameters (`fully_shard` on each repeated block) |
+
+The EP group is built inside `init_parallel`: take the SP group's rank list, cut it into contiguous `ep_size` chunks, and call `new_group` on each (every rank enters every `new_group` call — this is the collective semantics). It requires `sp_size % ep_size == 0`, otherwise it raises.
+
+#### Why Derived Axes Must Live Inside SP
+
+Collectives on different axes can interfere in two ways:
+
+1. **Collective deadlock**: all-to-all / `new_group` are collectives; group members must enter them in a consistent order. If the EP group is a clean subset of the SP group, each rank's SP and EP communication share a consistent hierarchy and cannot interleave into a deadlock.
+2. **Token ownership mismatch**: after SP attention each rank holds `S / sp_size` tokens (a sharded state). The MoE must route these tokens to expert owners within the EP group, so EP groups must evenly partition the SP ranks, each hold a full expert shard, and together cover every token — this is exactly what `sp_size % ep_size == 0` ensures.
+
+So the independent axes (CFG, SP) multiply orthogonally, while the derived axes (EP, FSDP) are fixed relative to SP by a nesting / same-group constraint. **Constraints live between free axes**: SP is independent, so EP's relation to SP must be constrained explicitly.
+
+#### Composition Compatibility Matrix
+
+| Combination | Compatible | Reason |
+| --- | --- | --- |
+| SP + EP | ✅ | EP ⊂ SP; sharding tokens vs experts, orthogonal objects |
+| SP + FSDP | ✅ | Same group; sharding tokens vs parameters at different times (FSDP all-gathers parameters before forward) |
+| CFG + SP / EP / FSDP | ✅ | CFG is an outer independent axis sharding the positive/negative batch branches, orthogonal to the inner axes |
+| EP + FSDP | ❌ | Both reuse SP ranks and **both shard parameters** (EP shards experts, FSDP shards everything), conflicting on expert parameters; the loader raises explicitly |
+| EP + quantize | ❌ | Expert sharding conflicts with the quantization layout; the loader raises explicitly |
+
+#### Divisibility Constraints
+
+* `sp_size % ep_size == 0`: EP groups evenly partition the SP ranks.
+* attention head count `% sp_size == 0`: Ulysses shards by head (under GQA both Q and KV head counts must satisfy this).
+* MoE head count `% ep_size == 0`: EP shards experts by MoE head.
 
 ## Collective Primitives: `all_to_all_4d`, `all_gather_sequence`
 

@@ -1,5 +1,5 @@
 from ..vram.initialization import skip_model_initialization
-from ..vram.disk_map import DiskMap
+from ..vram.disk_map import DiskMap, SliceDiskMap
 from ..vram.layers import enable_vram_management
 from .file import load_state_dict, load_metadata_from_safetensors
 from ..distributed import parallel_context
@@ -172,17 +172,9 @@ def _load_model_fsdp2(model, path, torch_dtype, state_dict_converter, use_disk_m
 
 
 def _load_model_ep(model, path, torch_dtype, state_dict_converter, module_map, vram_config, vram_limit, device, state_dict):
-    # Expert-parallel loading: shard the checkpoint to the rank's owned heads lazily.
-    # The converter is applied as a DiskMap key rename (fetch_rename_dict), so a
-    # dict-building converter never materializes non-owned experts before sharding.
-    from ..distributed.ep import shard_state_dict_for_expert_parallel
-
-    def _sharded(dev, dtype):
-        sd = DiskMap(path, dev, torch_dtype=dtype, state_dict_converter=state_dict_converter)
-        sd = shard_state_dict_for_expert_parallel(model, sd)
-        if not isinstance(sd, dict):  # no EP modules (e.g. TE): fall back to full load
-            sd = {i: sd[i] for i in sd}
-        return sd
+    # EP modules expose local row ranges via ep_disk_ranges(); SliceDiskMap reads just
+    # those rows (byte-range get_slice), other keys read full. Empty ranges => DiskMap.
+    slices = model.ep_disk_ranges() if hasattr(model, "ep_disk_ranges") else {}
 
     if module_map is not None:
         devices = [vram_config["offload_device"], vram_config["onload_device"], vram_config["preparing_device"], vram_config["computation_device"]]
@@ -190,14 +182,15 @@ def _load_model_ep(model, path, torch_dtype, state_dict_converter, module_map, v
         dtypes = [vram_config["offload_dtype"], vram_config["onload_dtype"], vram_config["preparing_dtype"], vram_config["computation_dtype"]]
         dtype = [d for d in dtypes if d != "disk"][0]
         if vram_config["offload_device"] != "disk":
-            model.load_state_dict(_sharded(dev, dtype), assign=True)
+            sd = SliceDiskMap(path, dev, slices, torch_dtype=dtype, state_dict_converter=state_dict_converter)
+            model.load_state_dict({k: sd[k] for k in sd}, assign=True)
             model = enable_vram_management(model, module_map, vram_config=vram_config, disk_map=None, vram_limit=vram_limit)
         else:
-            disk_map = DiskMap(path, dev, state_dict_converter=state_dict_converter)
+            disk_map = SliceDiskMap(path, dev, slices, state_dict_converter=state_dict_converter)
             model = enable_vram_management(model, module_map, vram_config=vram_config, disk_map=disk_map, vram_limit=vram_limit)
     else:
-        sd = state_dict if state_dict is not None else _sharded(device, torch_dtype)
-        model.load_state_dict(sd, assign=True)
+        sd = state_dict if state_dict is not None else SliceDiskMap(path, device, slices, torch_dtype=torch_dtype, state_dict_converter=state_dict_converter)
+        model.load_state_dict({k: sd[k] for k in sd}, assign=True)
         model = model.to(dtype=torch_dtype, device=device)
     if hasattr(model, "eval"):
         model = model.eval()

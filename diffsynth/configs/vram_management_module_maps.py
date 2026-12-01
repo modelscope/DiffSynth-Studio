@@ -661,6 +661,7 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
     "diffsynth.models.magi2_turbo_vaed.Magi2TurboVAED": {
         "torch.nn.Conv3d": "diffsynth.core.vram.layers.AutoWrappedModule",
         "torch.nn.Conv2d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.magi2_turbo_vaed.RMSNorm": "diffsynth.core.vram.layers.AutoWrappedModule",
     },
     "diffsynth.models.magi2_refiner_dit.Magi2RefinerDiT": {
         "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",

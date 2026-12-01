@@ -93,3 +93,38 @@ class DiskMap:
             return x in self.rename_dict
         else:
             return x in self.name_map
+
+
+class SliceDiskMap(DiskMap):
+    """DiskMap that reads only a requested row slice of selected keys.
+
+    Generic partial-read tool: for keys in ``slices`` (key -> (start, stop) on dim 0)
+    it reads just that row range via safetensors get_slice (less I/O); other keys
+    read full like DiskMap. The slice map is caller-supplied — EP head-row sharding
+    is one consumer, but any partial-read use fits.
+    """
+
+    def __init__(self, path, device, slices, torch_dtype=None, state_dict_converter=None, buffer_size=10**9):
+        super().__init__(path, device, torch_dtype=torch_dtype, state_dict_converter=state_dict_converter, buffer_size=buffer_size)
+        self.slices = slices
+
+    def __getitem__(self, name):
+        if name not in self.slices:
+            return super().__getitem__(name)
+        renamed = self.rename_dict[name] if self.rename_dict is not None else name
+        file_id = self.name_map[renamed]
+        start, stop = self.slices[name]
+        sl_view = self.files[file_id].get_slice(renamed)
+        if hasattr(sl_view, "__getitem__"):
+            param = sl_view[start:stop]
+        else:  # non-safetensors loader: fall back to full read + slice
+            param = self.files[file_id].get_tensor(renamed)[start:stop]
+        if self.torch_dtype is not None and isinstance(param, torch.Tensor):
+            param = param.to(self.torch_dtype)
+        if isinstance(param, torch.Tensor) and param.device.type == "cpu":
+            param = param.clone()
+        if isinstance(param, torch.Tensor):
+            self.num_params += param.numel()
+        if self.num_params > self.buffer_size:
+            self.flush_files()
+        return param

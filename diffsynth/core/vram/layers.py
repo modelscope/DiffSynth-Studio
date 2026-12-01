@@ -140,8 +140,6 @@ class AutoWrappedModule(AutoTorchModule):
         state_dict = {}
         for name in self.required_params:
             param = self.disk_map[self.param_name(name)]
-            from ..distributed.ep import ep_slice_loaded_tensor
-            param = ep_slice_loaded_tensor(self.module, name, param)
             param = param.to(dtype=torch_dtype, device=device)
             state_dict[name] = param
         module.load_state_dict(state_dict, assign=True)
@@ -283,8 +281,6 @@ class AutoWrappedNonRecurseModule(AutoWrappedModule):
         state_dict = {}
         for name in self.required_params:
             param = self.disk_map[self.param_name(name)]
-            from ..distributed.ep import ep_slice_loaded_tensor
-            param = ep_slice_loaded_tensor(self.module, name, param)
             param = param.to(dtype=torch_dtype, device=device)
             state_dict[name] = param
         if copy_module:
