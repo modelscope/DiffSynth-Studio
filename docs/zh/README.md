@@ -29,6 +29,7 @@ graph LR;
 
 * [安装依赖](./Pipeline_Usage/Setup.md)
 * [模型推理](./Pipeline_Usage/Model_Inference.md)
+* [ComfyUI](./Pipeline_Usage/ComfyUI.md)
 * [加速推理](./Pipeline_Usage/Accelerated_Inference.md)
 * [显存管理](./Pipeline_Usage/VRAM_management.md)
 * [模型量化](./Pipeline_Usage/Quantization.md)

@@ -1,0 +1,259 @@
+{
+  "last_node_id": 10,
+  "last_link_id": 8,
+  "nodes": [
+    {
+      "id": 10,
+      "type": "MarkdownNote",
+      "pos": [20, 0],
+      "size": [600, 170],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Getting Started",
+      "properties": {},
+      "widgets_values": [
+        "## This workflow requires the **DiffSynth-ComfyUI** custom node pack.\n\n 1. Open ComfyUI Manager, search for **DiffSynth-ComfyUI**, and click **Install** or **Update**.\n 2. Restart ComfyUI and reopen this workflow.\n 3. Enter a prompt in the **HiUni Inference** node and click **Run**.\n\n### [Installation guide](https://github.com/modelscope/DiffSynth-ComfyUI#installation) · [Quick start](https://github.com/modelscope/DiffSynth-ComfyUI#quick-start)"
+      ],
+      "color": "#354d69",
+      "bgcolor": "#1d2a3a"
+    },
+    {
+      "id": 1,
+      "type": "DiffSynthVRAMConfig",
+      "pos": [20, 310],
+      "size": {"0": 280, "1": 180},
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "vram_config",
+          "type": "DIFFSYNTH_VRAM_CONFIG",
+          "links": [1],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthVRAMConfig"},
+      "widgets_values": ["cpu", "bfloat16", "cpu", "bfloat16", "cuda", "bfloat16", "cuda", "bfloat16"],
+      "title": "CPU Offload"
+    },
+    {
+      "id": 2,
+      "type": "DiffSynthVRAMLimit",
+      "pos": [20, 590],
+      "size": {"0": 240, "1": 100},
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "vram_limit",
+          "type": "DIFFSYNTH_VRAM_LIMIT",
+          "links": [4],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthVRAMLimit"},
+      "widgets_values": ["cuda", 0.5]
+    },
+    {
+      "id": 3,
+      "type": "DiffSynthModelConfig",
+      "pos": [420, 310],
+      "size": {"0": 320, "1": 220},
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": 1},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_config",
+          "type": "DIFFSYNTH_MODEL_CONFIG",
+          "links": [2],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["ernie-research/HiUni", "model-*.safetensors"]
+    },
+    {
+      "id": 4,
+      "type": "DiffSynthMergeModelConfigs",
+      "pos": [800, 310],
+      "size": {"0": 280, "1": 190},
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {"name": "model_config_1", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 2},
+        {"name": "model_config_2", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_3", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_4", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_5", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_6", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_7", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_8", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_configs",
+          "type": "DIFFSYNTH_MODEL_CONFIG_LIST",
+          "links": [3],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthMergeModelConfigs"},
+      "widgets_values": []
+    },
+    {
+      "id": 5,
+      "type": "DiffSynthModelConfig",
+      "pos": [1140, 310],
+      "size": {"0": 320, "1": 220},
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": null},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_config",
+          "type": "DIFFSYNTH_MODEL_CONFIG",
+          "links": [5],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["ernie-research/HiUni", "tokenizer*.json"]
+    },
+    {
+      "id": 6,
+      "type": "DiffSynthModelConfig",
+      "pos": [1140, 590],
+      "size": {"0": 320, "1": 220},
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": null},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_config",
+          "type": "DIFFSYNTH_MODEL_CONFIG",
+          "links": [6],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["ernie-research/HiUni", "preprocessor_config.json"]
+    },
+    {
+      "id": 7,
+      "type": "DiffSynthHiUniLoader",
+      "pos": [1560, 310],
+      "size": {"0": 340, "1": 200},
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {"name": "model_configs", "type": "DIFFSYNTH_MODEL_CONFIG_LIST", "link": 3},
+        {"name": "tokenizer_config", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 5},
+        {"name": "processor_config", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 6},
+        {"name": "parallel_config", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "vram_limit", "type": "DIFFSYNTH_VRAM_LIMIT", "link": 4}
+      ],
+      "outputs": [
+        {
+          "name": "pipe",
+          "type": "DIFFSYNTH_PIPE",
+          "links": [7],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthHiUniLoader"},
+      "widgets_values": ["bfloat16", "cuda"]
+    },
+    {
+      "id": 8,
+      "type": "DiffSynthHiUniInference",
+      "pos": [2000, 310],
+      "size": {"0": 380, "1": 420},
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {"name": "pipe", "type": "DIFFSYNTH_PIPE", "link": 7},
+        {"name": "edit_image", "type": "IMAGE", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "links": [8],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthHiUniInference"},
+      "widgets_values": [
+        "A cozy reading nook by a rain-streaked window, a ginger cat asleep on a knitted blanket, warm lamp light, film photography.",
+        42,
+        "fixed",
+        25,
+        2048,
+        2048,
+        4.0,
+        4.0,
+        1.0,
+        true,
+        262144,
+        262144
+      ]
+    },
+    {
+      "id": 9,
+      "type": "SaveImage",
+      "pos": [2440, 310],
+      "size": {"0": 300, "1": 140},
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {"name": "images", "type": "IMAGE", "link": 8}
+      ],
+      "outputs": [],
+      "properties": {"Node name for S&R": "SaveImage"},
+      "widgets_values": ["DiffSynth/general_hiuni"]
+    }
+  ],
+  "links": [
+    [1, 1, 0, 3, 0, "DIFFSYNTH_VRAM_CONFIG"],
+    [2, 3, 0, 4, 0, "DIFFSYNTH_MODEL_CONFIG"],
+    [3, 4, 0, 7, 0, "DIFFSYNTH_MODEL_CONFIG_LIST"],
+    [4, 2, 0, 7, 4, "DIFFSYNTH_VRAM_LIMIT"],
+    [5, 5, 0, 7, 1, "DIFFSYNTH_MODEL_CONFIG"],
+    [6, 6, 0, 7, 2, "DIFFSYNTH_MODEL_CONFIG"],
+    [7, 7, 0, 8, 0, "DIFFSYNTH_PIPE"],
+    [8, 8, 0, 9, 0, "IMAGE"]
+  ],
+  "groups": [
+    {"title": "VRAM/Quantization Config", "bounding": [0, 220, 320, 490], "color": "#88aACC", "font_size": 24, "flags": {}},
+    {"title": "Model Config", "bounding": [400, 220, 1080, 610], "color": "#CC88AA", "font_size": 24, "flags": {}},
+    {"title": "Loader", "bounding": [1540, 220, 380, 310], "color": "#aACC88", "font_size": 24, "flags": {}},
+    {"title": "Inference", "bounding": [1980, 220, 780, 530], "color": "#CCAA88", "font_size": 24, "flags": {}}
+  ],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}
