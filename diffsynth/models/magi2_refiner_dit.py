@@ -1,7 +1,6 @@
 import os
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
-from functools import wraps
 from typing import Callable, List, Optional, Tuple
 
 import torch
@@ -10,9 +9,9 @@ from einops import rearrange, repeat
 from torch import Tensor
 from torch.nn import Parameter
 from ..core.attention import attention_forward
-from ..core.distributed.sp_hooks import SequenceParallelScope
+from ..core.distributed.sp_hooks import sequence_parallel_recipe
 from ..core.gradient import gradient_checkpoint_forward
-from .magi2_block_window import (
+from .magi2_kernels import (
     block_window_attn_fwd,
     block_window_attn_flex,
     build_block_window_mask,
@@ -678,6 +677,10 @@ class TransformerLayer(torch.nn.Module):
         return hidden_states
 
 
+@sequence_parallel_recipe(
+    split_dimensions_for_inputs={"x": 0, "rope": 0, "modality_mapping": 0},
+    gather_dimensions_for_outputs={"x": 0},
+)
 class TransformerBlock(torch.nn.Module):
     def __init__(self, model_config: Magi2RefinerModelConfig):
         super().__init__()
@@ -689,14 +692,16 @@ class TransformerBlock(torch.nn.Module):
         self,
         x: torch.Tensor,
         rope: torch.Tensor,
-        permute_mapping: torch.Tensor,
-        inv_permute_mapping: torch.Tensor,
+        modality_mapping: torch.Tensor,
         varlen_handler: VarlenHandler,
         local_attn_handler: FFAHandler,
-        modality_dispatcher: ModalityDispatcher,
         use_gradient_checkpointing: bool = False,
         use_gradient_checkpointing_offload: bool = False,
     ) -> torch.Tensor:
+        modality_dispatcher = ModalityDispatcher(modality_mapping, 3)
+        permute_mapping = modality_dispatcher.permute_mapping
+        inv_permute_mapping = modality_dispatcher.inv_permute_mapping
+        x = ModalityDispatcher.permute(x, permute_mapping)
         for layer in self.layers:
             x = gradient_checkpoint_forward(
                 layer,
@@ -710,6 +715,7 @@ class TransformerBlock(torch.nn.Module):
                 local_attn_handler=local_attn_handler,
                 modality_dispatcher=modality_dispatcher,
             )
+        x = ModalityDispatcher.inv_permute(x, inv_permute_mapping)
         return x
 
 
@@ -809,56 +815,19 @@ class Magi2RefinerDiT(torch.nn.Module):
         use_gradient_checkpointing: bool = False,
         use_gradient_checkpointing_offload: bool = False,
     ):
-        modality_dispatcher = ModalityDispatcher(modality_mapping, 3)
-        permute_mapping, inv_permute_mapping = modality_dispatcher.permute_mapping, modality_dispatcher.inv_permute_mapping
         video_mask = modality_mapping == Modality.VIDEO
         audio_mask = modality_mapping == Modality.AUDIO
         text_mask = modality_mapping == Modality.TEXT
         x, rope = self.pre_adapter(x, coords_mapping, video_mask, audio_mask, text_mask)
         x = x.to(self.config.params_dtype)
-        x = ModalityDispatcher.permute(x, permute_mapping)
         x = self.block(
             x,
             rope,
-            permute_mapping=permute_mapping,
-            inv_permute_mapping=inv_permute_mapping,
+            modality_mapping,
             varlen_handler=varlen_handler,
             local_attn_handler=local_attn_handler,
-            modality_dispatcher=modality_dispatcher,
             use_gradient_checkpointing=use_gradient_checkpointing,
             use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
         )
-        x = ModalityDispatcher.inv_permute(x, inv_permute_mapping)
         x_out = self.post_adapter(x, video_mask, audio_mask)
         return x_out
-
-
-def _install_magi2_refiner_sp(model, parallel_config):
-    """Model-forward SP scope over the block-scan ordered token stream; window
-    tables stay global and the kernel sees the full sequence after exchange."""
-    from ..core.distributed.context import parallel_context
-    if parallel_config is None or not parallel_config.sequence_enabled or parallel_context.get_sequence_group() is None:
-        return
-    orig_forward = model.forward
-
-    @wraps(orig_forward)
-    def forward(x, coords_mapping, modality_mapping, varlen_handler, local_attn_handler,
-                use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
-        scope = SequenceParallelScope(parallel_config.sequence.backend)
-        if not scope.open({"x": x.shape[0]}):
-            return orig_forward(x, coords_mapping, modality_mapping, varlen_handler, local_attn_handler,
-                                use_gradient_checkpointing, use_gradient_checkpointing_offload)
-        try:
-            x = scope.shard("x", x, 0)
-            coords_mapping = scope.shard("x", coords_mapping, 0)
-            modality_mapping = scope.shard("x", modality_mapping, 0)
-            out = orig_forward(x, coords_mapping, modality_mapping, varlen_handler, local_attn_handler,
-                               use_gradient_checkpointing, use_gradient_checkpointing_offload)
-            return scope.gather("x", out, 0)
-        finally:
-            scope.close()
-
-    model.forward = forward
-
-
-Magi2RefinerDiT._install_sequence_parallel = staticmethod(_install_magi2_refiner_sp)

@@ -4,7 +4,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
-from functools import partial, wraps
+from functools import partial
 from typing import Callable, List, Literal, Optional, Union
 
 import torch
@@ -14,7 +14,7 @@ from einops import rearrange, repeat
 
 from ..core.attention import attention_forward
 from ..core.distributed.ep import HeadShardedMoEMixin, expert_parallel_recipe, iter_head_chunks
-from ..core.distributed.sp_hooks import SequenceParallelScope
+from ..core.distributed.sp_hooks import sequence_parallel_recipe
 from ..core.distributed.sp_state import current_sequence_parallel_state
 from ..core.distributed.context import parallel_context
 from ..core.gradient import gradient_checkpoint_forward
@@ -26,8 +26,7 @@ except Exception:
     _fa3_cuda = None
     FA3_SINK_AVAILABLE = False
 
-from . import magi2_triton_kernels as _tk
-from . import magi2_flash_mh_moe as _fmoe
+from . import magi2_kernels as _k
 
 
 def _use_triton_kernels(x: torch.Tensor) -> bool:
@@ -169,7 +168,7 @@ class MultiModalityRMSNorm(nn.Module):
     def forward_multi_experts(self, x: torch.Tensor, modality_dispatcher: ModalityDispatcher, target_dtype: torch.dtype | None = None) -> torch.Tensor:
         if _use_triton_kernels(x):
             out_dtype = target_dtype if target_dtype is not None else x.dtype
-            return _tk._grouped_multi_head_rms_norm_triton(
+            return _k._grouped_multi_head_rms_norm_triton(
                 x=x, weight=self.weight, num_groups=self.num_modality, num_heads=self.num_patterns,
                 head_dim=self.dim, cu_group_sizes=modality_dispatcher.cu_group_sizes.to(device=x.device, dtype=torch.int32),
                 eps=self.eps, weight_bias=self.weight_bias, out_dtype=out_dtype)
@@ -189,7 +188,7 @@ class MultiModalityRMSNorm(nn.Module):
     def forward_single_expert(self, x: torch.Tensor, target_dtype: torch.dtype | None = None) -> torch.Tensor:
         if _use_triton_kernels(x) and self.num_patterns > 1:
             out_dtype = target_dtype if target_dtype is not None else x.dtype
-            return _tk._multi_head_rms_norm_triton(
+            return _k._multi_head_rms_norm_triton(
                 x=x, weight=self.weight, num_heads=self.num_patterns, head_dim=self.dim,
                 eps=self.eps, weight_bias=self.weight_bias, out_dtype=out_dtype)
         return self._forward_single_expert_torch_impl(x, target_dtype)
@@ -377,7 +376,6 @@ class ModalityDispatcher:
 
     group_size: torch.Tensor
     cu_group_sizes: torch.Tensor
-    expert_ranges: torch.Tensor
 
     @torch._dynamo.disable
     def __init__(self, modality_mapping: torch.Tensor, num_modalities: int):
@@ -396,9 +394,6 @@ class ModalityDispatcher:
                 torch._dynamo.decorators.mark_unbacked(self._size_carrier, i)
 
         self.cu_group_sizes = seqlens2cu_seqlens(self.group_size)
-        end_indices = torch.cumsum(self.group_size, dim=0)
-        start_indices = torch.cat([torch.zeros(1, dtype=end_indices.dtype, device=end_indices.device), end_indices[:-1]], dim=0)
-        self.expert_ranges = torch.stack([start_indices, end_indices], dim=1).to(torch.int32).cpu()
 
     @property
     def group_size_cpu(self) -> list[int]:
@@ -429,7 +424,7 @@ def _sigmoid_affine(
     out_dtype: torch.dtype,
 ) -> torch.Tensor:
     if _use_triton_kernels(x):
-        return _tk._triton_sigmoid_affine_forward(x, alpha, bias, matmul_scale, sigmoid_scale, out_dtype)
+        return _k._triton_sigmoid_affine_forward(x, alpha, bias, matmul_scale, sigmoid_scale, out_dtype)
     return (sigmoid_scale * torch.sigmoid(alpha * matmul_scale * x + bias.unsqueeze(0))).to(out_dtype)
 
 
@@ -451,14 +446,14 @@ def _sinkhorn_knopp_affine(
     out_dtype: torch.dtype,
 ) -> torch.Tensor:
     if _use_triton_kernels(x):
-        return _tk._triton_sinkhorn_knopp_affine_forward(x, alpha, bias, matmul_scale, num_sk_iters, sk_eps, out_dtype)
+        return _k._triton_sinkhorn_knopp_affine_forward(x, alpha, bias, matmul_scale, num_sk_iters, sk_eps, out_dtype)
     h = alpha * matmul_scale * x.to(torch.float32) + bias.unsqueeze(0).to(torch.float32)
     return _sinkhorn_knopp(h, num_sk_iters, sk_eps).to(out_dtype)
 
 
 def _apply_hpre(h_pre: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
     if _use_triton_kernels(x):
-        return _tk._triton_apply_hpre_forward(h_pre, x)
+        return _k._triton_apply_hpre_forward(h_pre, x)
     return torch.einsum("tn,tnc->tc", h_pre, x)
 
 
@@ -469,7 +464,7 @@ def _hyper_connect(
     h_res: torch.Tensor,
 ) -> torch.Tensor:
     if _use_triton_kernels(res):
-        return _tk._triton_hyper_connect_forward(res, out, h_post, h_res)
+        return _k._triton_hyper_connect_forward(res, out, h_post, h_res)
     out_mstream = torch.einsum("tn,tc->tnc", h_post, out)
     mixed_res = torch.einsum("tij,tjc->tic", h_res, res)
     return mixed_res + out_mstream
@@ -715,15 +710,14 @@ class Attention(nn.Module):
         q = self.q_norm(q, modality_dispatcher=modality_dispatcher)
         k = self.k_norm(k, modality_dispatcher=modality_dispatcher)
 
-        q = modality_dispatcher._inv_permute(q).unsqueeze(0)
-        k = modality_dispatcher._inv_permute(k).unsqueeze(0)
-        v = modality_dispatcher._inv_permute(v).unsqueeze(0)
+        q = q.unsqueeze(0)
+        k = k.unsqueeze(0)
+        v = v.unsqueeze(0)
 
         sin_emb, cos_emb = rope.tensor_split(2, -1)
         q = apply_rotary_emb_torch(q, cos_emb, sin_emb)
         k = apply_rotary_emb_torch(k, cos_emb, sin_emb)
         out = self._sink_attention(q, k, v, varlen_handler)
-        out = modality_dispatcher._permute(out)
         out = out * torch.sigmoid(g)
         out = out.reshape(-1, self.q_size).to(torch.bfloat16)
         return self.linear_proj(out, modality_dispatcher=modality_dispatcher)
@@ -962,7 +956,7 @@ class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
         gate = self.gate.view(num_heads, self.num_experts, self.d_head).float()
         router_logits = torch.einsum("shd,hed->hse", x_heads.float(), gate)
         expert_bias = self.router.expert_bias.view(num_heads, self.num_experts)
-        _topk_fn = _fmoe.compute_topk_probs_and_indices if _use_triton_kernels(x_heads) else compute_topk_probs_and_indices
+        _topk_fn = _k.compute_topk_probs_and_indices if _use_triton_kernels(x_heads) else compute_topk_probs_and_indices
         topk_probs, topk_indices = _topk_fn(
             router_logits=router_logits,
             top_k=self.topk,
@@ -1006,8 +1000,8 @@ class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
         W_down: torch.Tensor,
     ) -> torch.Tensor:
         if _use_triton_kernels(x_heads):
-            gather_ids, probs, expert_offsets = _fmoe.flash_mh_moe_global_sort(topk_probs=topk_probs, topk_indices=topk_indices, num_experts=self.num_experts)
-            return _fmoe.flash_mh_moe_fwd(
+            gather_ids, probs, expert_offsets = _k.flash_mh_moe_global_sort(topk_probs=topk_probs, topk_indices=topk_indices, num_experts=self.num_experts)
+            return _k.flash_mh_moe_fwd(
                 x=x_heads, gather_ids=gather_ids, probs=probs, expert_offsets=expert_offsets,
                 W_gate=W_gate, W_up=W_up, W_down=W_down,
             )
@@ -1034,15 +1028,6 @@ class CoreMultiHeadMoE(HeadShardedMoEMixin, nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self._forward_impl(x)
-
-    def load_state_dict(self, state_dict, strict=True, assign=False):
-        # Orig applies expert_bias_ema -> expert_bias once at load finalize
-        # (magi2_checkpointing._apply_router_bias_ema); every load path must match,
-        # including disk-offload onloads that bypass the DiT-level override.
-        result = super().load_state_dict(state_dict, strict=strict, assign=assign)
-        if any(k == "router.expert_bias_ema" or k.endswith(".router.expert_bias_ema") for k in state_dict):
-            self.router.expert_bias.copy_(self.router.expert_bias_ema)
-        return result
 
 
 @dataclass
@@ -1428,6 +1413,10 @@ class TransformerLayer(nn.Module):
         return self.mhc_handler.apply_hpost_and_hres(res=s_, out=mlp_out, h_post=h_post_mlp, h_res=h_res_mlp)
 
 
+@sequence_parallel_recipe(
+    split_dimensions_for_inputs={"x": 0, "rope": 0, "modality_mapping": 0},
+    gather_dimensions_for_outputs={"x": 0},
+)
 class TransformerBlock(nn.Module):
     def __init__(self, model_config: Magi2PreviewConfig) -> None:
         super().__init__()
@@ -1437,13 +1426,13 @@ class TransformerBlock(nn.Module):
         self,
         x: torch.Tensor,
         rope: torch.Tensor,
+        modality_mapping: torch.Tensor,
         varlen_handler: VarlenHandler,
-        modality_dispatcher: ModalityDispatcher,
         use_gradient_checkpointing: bool = False,
         use_gradient_checkpointing_offload: bool = False,
     ) -> torch.Tensor:
         x = x.to(torch.bfloat16)
-        x = modality_dispatcher._permute(x)
+        modality_dispatcher = ModalityDispatcher(modality_mapping, 3)
         for layer in self.layers:
             x = gradient_checkpoint_forward(
                 layer,
@@ -1454,7 +1443,6 @@ class TransformerBlock(nn.Module):
                 varlen_handler=varlen_handler,
                 modality_dispatcher=modality_dispatcher,
             )
-        x = modality_dispatcher._inv_permute(x)
         return x
 
 
@@ -1571,17 +1559,6 @@ class Magi2PreviewDiT(nn.Module):
     def initialize_for_skip_load(self) -> None:
         _initialize_magi2_skip_load_weights(self)
 
-    def apply_router_bias_ema(self) -> None:
-        """Copy router.expert_bias_ema into router.expert_bias (inference routing bias)."""
-        for module in self.modules():
-            if isinstance(module, CoreMultiHeadMoE):
-                module.router.expert_bias.copy_(module.router.expert_bias_ema)
-
-    def load_state_dict(self, state_dict, strict=True, assign=False):
-        result = super().load_state_dict(state_dict, strict=strict, assign=assign)
-        self.apply_router_bias_ema()
-        return result
-
     def forward(
         self,
         x: torch.Tensor,
@@ -1605,49 +1582,19 @@ class Magi2PreviewDiT(nn.Module):
         if time_token_sequence is not None and time_token_sequence.shape[-1] > 0:
             x[:, : time_token_sequence.shape[-1]] = time_token_sequence.to(x.dtype)
 
+        # Group tokens by modality once here; preview attention is full (permutation-equivariant),
+        # so the block stack runs in this single grouped order with rope permuted alongside x.
+        x = modality_dispatcher._permute(x)
+        rope = modality_dispatcher._permute(rope)
+        modality_mapping = modality_dispatcher._permute(modality_mapping)
         x = self.block(
             x,
             rope,
+            modality_mapping,
             varlen_handler=varlen_handler,
-            modality_dispatcher=modality_dispatcher,
             use_gradient_checkpointing=use_gradient_checkpointing,
             use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
         )
+        x = modality_dispatcher._inv_permute(x)
         x_out = self.post_adapter(x, video_idx, audio_idx)
         return x_out
-
-
-# TODO: generalize into core SP support — model-level scope with a shared sharding
-# plan for aligned inputs, local state rebuild (e.g. ModalityDispatcher), and
-# shard-once/gather-once around global attention — so custom installers like this
-# (and the refiner twin) become unnecessary.
-def _install_magi2_preview_sp(model, parallel_config):
-    """Model-forward SP scope: shard token-aligned inputs, rebuild the modality
-    dispatcher locally inside forward, gather the output."""
-    if parallel_config is None or not parallel_config.sequence_enabled or parallel_context.get_sequence_group() is None:
-        return
-    orig_forward = model.forward
-
-    @wraps(orig_forward)
-    def forward(x, coords_mapping, modality_mapping, varlen_handler, time_token_sequence=None,
-                use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
-        scope = SequenceParallelScope(parallel_config.sequence.backend)
-        if not scope.open({"x": x.shape[0]}):
-            return orig_forward(x, coords_mapping, modality_mapping, varlen_handler, time_token_sequence,
-                                use_gradient_checkpointing, use_gradient_checkpointing_offload)
-        try:
-            x = scope.shard("x", x, 0)
-            coords_mapping = scope.shard("x", coords_mapping, 0)
-            modality_mapping = scope.shard("x", modality_mapping, 0)
-            if time_token_sequence is not None:
-                time_token_sequence = scope.shard("x", time_token_sequence, 0)
-            out = orig_forward(x, coords_mapping, modality_mapping, varlen_handler, time_token_sequence,
-                               use_gradient_checkpointing, use_gradient_checkpointing_offload)
-            return scope.gather("x", out, 0)
-        finally:
-            scope.close()
-
-    model.forward = forward
-
-
-Magi2PreviewDiT._install_sequence_parallel = staticmethod(_install_magi2_preview_sp)

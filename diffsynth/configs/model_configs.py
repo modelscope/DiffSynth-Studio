@@ -1972,6 +1972,7 @@ magi2_series = [
         "model_hash": "f8b9a39ad1a1b8475c104987f415986b",
         "model_name": "magi2_preview_dit",
         "model_class": "diffsynth.models.magi2_preview_dit.Magi2PreviewDiT",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.magi2_preview_dit.Magi2PreviewDiTStateDictConverter",
     },
     {
         # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="refiner/model-*.safetensors")

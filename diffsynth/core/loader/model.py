@@ -22,7 +22,7 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
         for init_context in get_init_context(torch_dtype=torch_dtype, device=device):
             stack.enter_context(init_context)
         model = model_class(**config)
-    from ..distributed.ep import install_expert_parallel, shard_state_dict_for_expert_parallel
+    from ..distributed.ep import install_expert_parallel
     install_expert_parallel(model, parallel_config)
     if quantize is not None and parallel_config is not None and parallel_config.expert_enabled:
         raise ValueError("expert parallelism cannot be combined with quantization")
@@ -30,6 +30,8 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
         if parallel_config is not None and parallel_config.expert_enabled:
             raise ValueError("expert parallelism cannot be combined with FSDP2 on the same model")
         return _load_model_fsdp2(model, path, torch_dtype, state_dict_converter, use_disk_map, state_dict, device)
+    if parallel_config is not None and parallel_config.expert_enabled:
+        return _load_model_ep(model, path, torch_dtype, state_dict_converter, module_map, vram_config, vram_limit, device, state_dict)
     # What is `module_map`?
     # This is a module mapping table for VRAM management.
     if module_map is not None and quantize is None:
@@ -41,11 +43,6 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             if state_dict is None: state_dict = DiskMap(path, device, torch_dtype=dtype)
             if state_dict_converter is not None:
                 state_dict = state_dict_converter(state_dict)
-                state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
-            elif parallel_config is not None and parallel_config.expert_enabled:
-                state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
-                if not isinstance(state_dict, dict):
-                    state_dict = {i: state_dict[i] for i in state_dict}
             else:
                 state_dict = {i: state_dict[i] for i in state_dict}
             model.load_state_dict(state_dict, assign=True)
@@ -77,7 +74,6 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             if quantize.load_prequantized:
                 model = quantize.prepare_for_prequantized_load(model, compute_dtype=computation_dtype)
                 state_dict = quantize.unflatten_state_dict(state_dict, load_metadata_from_safetensors(path))
-            state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
 
             model.load_state_dict(state_dict, assign=True)
             state_dict = None
@@ -104,7 +100,6 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             state_dict = state_dict_converter(state_dict)
         else:
             state_dict = {i: state_dict[i] for i in state_dict}
-        state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
 
         if quantize.load_prequantized:
             model = quantize.prepare_for_prequantized_load(model, compute_dtype=torch_dtype or torch.bfloat16)
@@ -121,7 +116,7 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
         # avoiding the need to load all parameters in the file.
         if state_dict is not None:
             pass
-        elif use_disk_map or (parallel_config is not None and parallel_config.expert_enabled):
+        elif use_disk_map:
             state_dict = DiskMap(path, device, torch_dtype=torch_dtype)
         else:
             state_dict = load_state_dict(path, torch_dtype, device)
@@ -130,11 +125,6 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
         # and we need to convert the state dict into the appropriate format.
         if state_dict_converter is not None:
             state_dict = state_dict_converter(state_dict)
-            state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
-        elif parallel_config is not None and parallel_config.expert_enabled:
-            state_dict = shard_state_dict_for_expert_parallel(model, state_dict)
-            if not isinstance(state_dict, dict):
-                state_dict = {i: state_dict[i] for i in state_dict}
         else:
             state_dict = {i: state_dict[i] for i in state_dict}
         # Why does DeepSpeed ZeRO Stage 3 need to be handled separately?
@@ -176,6 +166,39 @@ def _load_model_fsdp2(model, path, torch_dtype, state_dict_converter, use_disk_m
 
     load_sharded_state_dict(model, state_dict)
     move_replicated_to_device(model, device)
+    if hasattr(model, "eval"):
+        model = model.eval()
+    return model
+
+
+def _load_model_ep(model, path, torch_dtype, state_dict_converter, module_map, vram_config, vram_limit, device, state_dict):
+    # Expert-parallel loading: shard the checkpoint to the rank's owned heads lazily.
+    # The converter is applied as a DiskMap key rename (fetch_rename_dict), so a
+    # dict-building converter never materializes non-owned experts before sharding.
+    from ..distributed.ep import shard_state_dict_for_expert_parallel
+
+    def _sharded(dev, dtype):
+        sd = DiskMap(path, dev, torch_dtype=dtype, state_dict_converter=state_dict_converter)
+        sd = shard_state_dict_for_expert_parallel(model, sd)
+        if not isinstance(sd, dict):  # no EP modules (e.g. TE): fall back to full load
+            sd = {i: sd[i] for i in sd}
+        return sd
+
+    if module_map is not None:
+        devices = [vram_config["offload_device"], vram_config["onload_device"], vram_config["preparing_device"], vram_config["computation_device"]]
+        dev = [d for d in devices if d != "disk"][0]
+        dtypes = [vram_config["offload_dtype"], vram_config["onload_dtype"], vram_config["preparing_dtype"], vram_config["computation_dtype"]]
+        dtype = [d for d in dtypes if d != "disk"][0]
+        if vram_config["offload_device"] != "disk":
+            model.load_state_dict(_sharded(dev, dtype), assign=True)
+            model = enable_vram_management(model, module_map, vram_config=vram_config, disk_map=None, vram_limit=vram_limit)
+        else:
+            disk_map = DiskMap(path, dev, state_dict_converter=state_dict_converter)
+            model = enable_vram_management(model, module_map, vram_config=vram_config, disk_map=disk_map, vram_limit=vram_limit)
+    else:
+        sd = state_dict if state_dict is not None else _sharded(device, torch_dtype)
+        model.load_state_dict(sd, assign=True)
+        model = model.to(dtype=torch_dtype, device=device)
     if hasattr(model, "eval"):
         model = model.eval()
     return model
