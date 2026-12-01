@@ -1,0 +1,374 @@
+{
+  "last_node_id": 15,
+  "last_link_id": 16,
+  "nodes": [
+    {
+      "id": 15,
+      "type": "MarkdownNote",
+      "pos": [20, 0],
+      "size": [600, 170],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Getting Started",
+      "properties": {},
+      "widgets_values": [
+        "## This workflow requires the **DiffSynth-ComfyUI** custom node pack.\n\n 1. Open ComfyUI Manager, search for **DiffSynth-ComfyUI**, and click **Install** or **Update**.\n 2. Restart ComfyUI and reopen this workflow.\n 3. Enter a prompt in the **Ming-Image Inference** node and click **Run**.\n\n### [Installation guide](https://github.com/modelscope/DiffSynth-ComfyUI#installation) · [Quick start](https://github.com/modelscope/DiffSynth-ComfyUI#quick-start)"
+      ],
+      "color": "#354d69",
+      "bgcolor": "#1d2a3a"
+    },
+    {
+      "id": 1,
+      "type": "DiffSynthVRAMConfig",
+      "pos": [20, 310],
+      "size": {"0": 280, "1": 180},
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "vram_config",
+          "type": "DIFFSYNTH_VRAM_CONFIG",
+          "links": [1],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthVRAMConfig"},
+      "widgets_values": ["cpu", "bfloat16", "cpu", "bfloat16", "cuda", "bfloat16", "cuda", "bfloat16"],
+      "title": "CPU Offload"
+    },
+    {
+      "id": 2,
+      "type": "DiffSynthVRAMConfig",
+      "pos": [20, 590],
+      "size": {"0": 280, "1": 180},
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "vram_config",
+          "type": "DIFFSYNTH_VRAM_CONFIG",
+          "links": [3, 4, 5, 6],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthVRAMConfig"},
+      "widgets_values": ["disk", "disk", "disk", "disk", "cuda", "bfloat16", "cuda", "bfloat16"],
+      "title": "Disk Offload"
+    },
+    {
+      "id": 3,
+      "type": "DiffSynthQuantizationConfig",
+      "pos": [20, 870],
+      "size": {"0": 300, "1": 200},
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "quant_config",
+          "type": "DIFFSYNTH_QUANT_CONFIG",
+          "links": [2],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthQuantizationConfig"},
+      "widgets_values": ["entropack_lossy_quant_int8_raw", "dynamic", "", "", false]
+    },
+    {
+      "id": 4,
+      "type": "DiffSynthVRAMLimit",
+      "pos": [20, 1170],
+      "size": {"0": 240, "1": 100},
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "vram_limit",
+          "type": "DIFFSYNTH_VRAM_LIMIT",
+          "links": [13],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthVRAMLimit"},
+      "widgets_values": ["cuda", 0.5]
+    },
+    {
+      "id": 5,
+      "type": "DiffSynthModelConfig",
+      "pos": [420, 310],
+      "size": {"0": 320, "1": 220},
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": 1},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": 2}
+      ],
+      "outputs": [
+        {
+          "name": "model_config",
+          "type": "DIFFSYNTH_MODEL_CONFIG",
+          "links": [7],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["inclusionAI/Ming-Image-0.2-Design", "transformer/diffusion_pytorch_model*.safetensors"]
+    },
+    {
+      "id": 6,
+      "type": "DiffSynthModelConfig",
+      "pos": [420, 590],
+      "size": {"0": 320, "1": 220},
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": 3},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_config",
+          "type": "DIFFSYNTH_MODEL_CONFIG",
+          "links": [8],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["inclusionAI/Ming-Image-0.2-Design", "vae/diffusion_pytorch_model.safetensors"]
+    },
+    {
+      "id": 7,
+      "type": "DiffSynthModelConfig",
+      "pos": [420, 870],
+      "size": {"0": 320, "1": 220},
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": 4},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_config",
+          "type": "DIFFSYNTH_MODEL_CONFIG",
+          "links": [9],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["inclusionAI/Ming-Image-0.2-Design", "mllm/model*.safetensors"]
+    },
+    {
+      "id": 8,
+      "type": "DiffSynthModelConfig",
+      "pos": [420, 1150],
+      "size": {"0": 320, "1": 220},
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": 5},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_config",
+          "type": "DIFFSYNTH_MODEL_CONFIG",
+          "links": [10],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["inclusionAI/Ming-Image-0.2-Design", "connector/model*.safetensors"]
+    },
+    {
+      "id": 9,
+      "type": "DiffSynthModelConfig",
+      "pos": [420, 1430],
+      "size": {"0": 320, "1": 220},
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": 6},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_config",
+          "type": "DIFFSYNTH_MODEL_CONFIG",
+          "links": [11],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["inclusionAI/Ming-Image-0.2-Design", "mlp/model.safetensors"]
+    },
+    {
+      "id": 10,
+      "type": "DiffSynthMergeModelConfigs",
+      "pos": [800, 310],
+      "size": {"0": 280, "1": 190},
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {"name": "model_config_1", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 7},
+        {"name": "model_config_2", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 8},
+        {"name": "model_config_3", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 9},
+        {"name": "model_config_4", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 10},
+        {"name": "model_config_5", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 11},
+        {"name": "model_config_6", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_7", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_8", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_configs",
+          "type": "DIFFSYNTH_MODEL_CONFIG_LIST",
+          "links": [12],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthMergeModelConfigs"},
+      "widgets_values": []
+    },
+    {
+      "id": 11,
+      "type": "DiffSynthModelConfig",
+      "pos": [1140, 310],
+      "size": {"0": 320, "1": 220},
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": null},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [
+        {
+          "name": "model_config",
+          "type": "DIFFSYNTH_MODEL_CONFIG",
+          "links": [14],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["inclusionAI/Ming-Image-0.2-Design", "mllm/"]
+    },
+    {
+      "id": 12,
+      "type": "DiffSynthMingImageLoader",
+      "pos": [1560, 310],
+      "size": {"0": 340, "1": 200},
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {"name": "model_configs", "type": "DIFFSYNTH_MODEL_CONFIG_LIST", "link": 12},
+        {"name": "tokenizer_config", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 14},
+        {"name": "parallel_config", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "vram_limit", "type": "DIFFSYNTH_VRAM_LIMIT", "link": 13}
+      ],
+      "outputs": [
+        {
+          "name": "pipe",
+          "type": "DIFFSYNTH_PIPE",
+          "links": [15],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthMingImageLoader"},
+      "widgets_values": ["bfloat16", "cuda"]
+    },
+    {
+      "id": 13,
+      "type": "DiffSynthMingImageInference",
+      "pos": [2000, 310],
+      "size": {"0": 380, "1": 420},
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {"name": "pipe", "type": "DIFFSYNTH_PIPE", "link": 15}
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "links": [16],
+          "slot_index": 0
+        }
+      ],
+      "properties": {"Node name for S&R": "DiffSynthMingImageInference"},
+      "widgets_values": [
+        "Design a minimal landing page for a productivity app named Flow. Use a white background, generous whitespace and purple accents. Render the headline \"Focus without the noise\" and the button text \"Start free\".",
+        0,
+        "fixed",
+        12,
+        2048,
+        2048,
+        "",
+        1.0,
+        false,
+        128,
+        64
+      ]
+    },
+    {
+      "id": 14,
+      "type": "SaveImage",
+      "pos": [2440, 310],
+      "size": {"0": 300, "1": 140},
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {"name": "images", "type": "IMAGE", "link": 16}
+      ],
+      "outputs": [],
+      "properties": {"Node name for S&R": "SaveImage"},
+      "widgets_values": ["DiffSynth/general_ming_image_0_2_design"]
+    }
+  ],
+  "links": [
+    [1, 1, 0, 5, 0, "DIFFSYNTH_VRAM_CONFIG"],
+    [2, 3, 0, 5, 1, "DIFFSYNTH_QUANT_CONFIG"],
+    [3, 2, 0, 6, 0, "DIFFSYNTH_VRAM_CONFIG"],
+    [4, 2, 0, 7, 0, "DIFFSYNTH_VRAM_CONFIG"],
+    [5, 2, 0, 8, 0, "DIFFSYNTH_VRAM_CONFIG"],
+    [6, 2, 0, 9, 0, "DIFFSYNTH_VRAM_CONFIG"],
+    [7, 5, 0, 10, 0, "DIFFSYNTH_MODEL_CONFIG"],
+    [8, 6, 0, 10, 1, "DIFFSYNTH_MODEL_CONFIG"],
+    [9, 7, 0, 10, 2, "DIFFSYNTH_MODEL_CONFIG"],
+    [10, 8, 0, 10, 3, "DIFFSYNTH_MODEL_CONFIG"],
+    [11, 9, 0, 10, 4, "DIFFSYNTH_MODEL_CONFIG"],
+    [12, 10, 0, 12, 0, "DIFFSYNTH_MODEL_CONFIG_LIST"],
+    [13, 4, 0, 12, 3, "DIFFSYNTH_VRAM_LIMIT"],
+    [14, 11, 0, 12, 1, "DIFFSYNTH_MODEL_CONFIG"],
+    [15, 12, 0, 13, 0, "DIFFSYNTH_PIPE"],
+    [16, 13, 0, 14, 0, "IMAGE"]
+  ],
+  "groups": [
+    {"title": "VRAM/Quantization Config", "bounding": [0, 220, 340, 1070], "color": "#88aACC", "font_size": 24, "flags": {}},
+    {"title": "Model Config", "bounding": [400, 220, 1080, 1450], "color": "#CC88AA", "font_size": 24, "flags": {}},
+    {"title": "Loader", "bounding": [1540, 220, 380, 310], "color": "#aACC88", "font_size": 24, "flags": {}},
+    {"title": "Inference", "bounding": [1980, 220, 780, 530], "color": "#CCAA88", "font_size": 24, "flags": {}}
+  ],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}

@@ -29,6 +29,7 @@ This section introduces the basic usage of `DiffSynth-Studio`, including how to 
 
 * [Installation Dependencies](./Pipeline_Usage/Setup.md)
 * [Model Inference](./Pipeline_Usage/Model_Inference.md)
+* [ComfyUI](./Pipeline_Usage/ComfyUI.md)
 * [Accelerated Inference](./Pipeline_Usage/Accelerated_Inference.md)
 * [VRAM Management](./Pipeline_Usage/VRAM_management.md)
 * [Model Quantization](./Pipeline_Usage/Quantization.md)
