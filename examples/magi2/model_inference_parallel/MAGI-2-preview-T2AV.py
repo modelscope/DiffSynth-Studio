@@ -1,7 +1,8 @@
 """torchrun --standalone --nproc_per_node=8 examples/magi2/model_inference_parallel/MAGI-2-preview-T2AV.py
 
-Ulysses SP spans all ranks; head-sharded EP defaults to ep_size=4 at 8 GPUs
-(12 MoE heads are not divisible by 8). Portable attention by default.
+CFG parallel splits positive/negative across cfg_size=2 ranks; the remaining 4 ranks
+form the Ulysses SP group with head-sharded EP4 inside it (12 MoE heads % 4 == 0).
+Portable attention by default.
 """
 import os
 
@@ -9,7 +10,7 @@ import torch
 import numpy as np
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
-from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, ExpertParallelConfig
+from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, ExpertParallelConfig, CFGParallelConfig
 
 EP_SIZE = 4
 STEPS = 100
@@ -38,6 +39,7 @@ pipe = Magi2Pipeline.from_pretrained(
     ],
     parallel_config=ParallelConfig(
         sequence=SequenceParallelConfig(backend="ulysses"),
+        cfg=CFGParallelConfig(),
         expert=ExpertParallelConfig(ep_size=EP_SIZE),
     ),
     vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 16,

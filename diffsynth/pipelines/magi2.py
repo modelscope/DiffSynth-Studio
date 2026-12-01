@@ -58,9 +58,7 @@ class Magi2Pipeline(BasePipeline):
         torch_dtype: torch.dtype = torch.bfloat16,
         device: str = get_device_type(),
         model_configs: list[ModelConfig] = [],
-        # Tokenizers
         tokenizer_config: ModelConfig = ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="text_encoder/"),
-        # Optional
         vram_limit: float = None,
         parallel_config=None,
     ):
@@ -89,19 +87,11 @@ class Magi2Pipeline(BasePipeline):
                 "latents": inputs_shared["latents"].to(self.torch_dtype),
                 "audio_latents": inputs_shared["audio_latents"].to(self.torch_dtype),
             }
-            pred_posi = self.model_fn(
-                **inputs_posi, **inputs_model, **models,
-                timestep=timestep, progress_id=progress_id,
+            video_pred, audio_pred = self.cfg_guided_model_fn(
+                self.model_fn, (video_cfg_scale, audio_cfg_scale),
+                inputs_model, inputs_posi, inputs_nega,
+                **models, timestep=timestep, progress_id=progress_id,
             )
-            if video_cfg_scale != 1.0 or audio_cfg_scale != 1.0:
-                pred_nega = self.model_fn(
-                    **inputs_nega, **inputs_model, **models,
-                    timestep=timestep, progress_id=progress_id,
-                )
-                video_pred = pred_nega[0] + video_cfg_scale * (pred_posi[0] - pred_nega[0])
-                audio_pred = pred_nega[1] + audio_cfg_scale * (pred_posi[1] - pred_nega[1])
-            else:
-                video_pred, audio_pred = pred_posi
             inputs_shared["latents"] = self.step(
                 self.scheduler, inputs_shared["latents"], progress_id=progress_id, noise_pred=video_pred,
             )
@@ -119,18 +109,11 @@ class Magi2Pipeline(BasePipeline):
                 **inputs_shared,
                 "refiner_latents": inputs_shared["refiner_latents"].to(self.torch_dtype),
             }
-            pred_posi = self.model_fn_refiner(
-                **inputs_posi, **inputs_model, **models,
-                timestep=timestep, progress_id=progress_id,
+            video_pred = self.cfg_guided_model_fn(
+                self.model_fn_refiner, refiner_cfg_scale,
+                inputs_model, inputs_posi, inputs_nega,
+                **models, timestep=timestep, progress_id=progress_id,
             )
-            if refiner_cfg_scale != 1.0:
-                pred_nega = self.model_fn_refiner(
-                    **inputs_nega, **inputs_model, **models,
-                    timestep=timestep, progress_id=progress_id,
-                )
-                video_pred = pred_nega + refiner_cfg_scale * (pred_posi - pred_nega)
-            else:
-                video_pred = pred_posi
             inputs_shared["refiner_latents"] = self.step(
                 self.scheduler_refiner, inputs_shared["refiner_latents"], progress_id=progress_id, noise_pred=video_pred,
             )

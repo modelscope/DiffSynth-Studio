@@ -1,7 +1,8 @@
 """torchrun --standalone --nproc_per_node=8 examples/magi2/model_inference_parallel/MAGI-2-preview-T2AV-TwoStage.py
 
-Two-stage 1080p: preview (EP4 GPU-resident) then refiner (CPU-offload, streamed
-per layer; block-window attention via the portable triton kernel).
+Two-stage 1080p with CFG parallel (cfg_size=2): preview then refiner (CPU-offload,
+streamed per layer; block-window attention via the portable triton kernel). The 4
+non-cfg ranks form the Ulysses SP group with head-sharded EP4 inside it.
 """
 import os
 
@@ -9,7 +10,7 @@ import torch
 import numpy as np
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
-from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, ExpertParallelConfig
+from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, ExpertParallelConfig, CFGParallelConfig
 
 EP_SIZE = 4
 STEPS = 100
@@ -41,6 +42,7 @@ pipe = Magi2Pipeline.from_pretrained(
     ],
     parallel_config=ParallelConfig(
         sequence=SequenceParallelConfig(backend="ulysses"),
+        cfg=CFGParallelConfig(),
         expert=ExpertParallelConfig(ep_size=EP_SIZE),
     ),
     vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 16,
