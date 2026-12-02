@@ -20,5 +20,5 @@ pipe = Magi2Pipeline.from_pretrained(
     vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 16,
 )
 prompt = open("../MAGI-2-preview/assets/sample_000.txt").read().strip()
-video, audio, fps = pipe(prompt=prompt, height=512, width=896, seed=42, num_inference_steps=100)
+video, audio, fps = pipe(prompt=prompt, negative_prompt=pipe.default_negative_prompt, height=512, width=896, seed=42, num_inference_steps=100)
 write_video_audio(video, audio, "video_MAGI-2-preview-T2AV.mp4", fps=fps, audio_sample_rate=44100, video_quality=8)

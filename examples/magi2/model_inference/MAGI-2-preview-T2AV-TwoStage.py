@@ -15,7 +15,7 @@ pipe = Magi2Pipeline.from_pretrained(
 )
 prompt = open("../MAGI-2-preview/assets/sample_000.txt").read().strip()
 video, audio, fps = pipe(
-    prompt=prompt, height=512, width=896, seed=42, num_inference_steps=100,
+    prompt=prompt, negative_prompt=pipe.default_negative_prompt, height=512, width=896, seed=42, num_inference_steps=100,
     use_refiner=True, refiner_height=1088, refiner_width=1920,
 )
 write_video_audio(video, audio, "video_MAGI-2-preview-T2AV-TwoStage.mp4", fps=fps, audio_sample_rate=44100, video_quality=8)

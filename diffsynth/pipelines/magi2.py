@@ -1,5 +1,4 @@
 import json, math, re
-import os
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -9,7 +8,7 @@ from tqdm import tqdm
 
 from ..core import ModelConfig
 from ..core.device.npu_compatible_device import get_device_type
-from ..diffusion import FlowUniPCScheduler
+from ..diffusion import FlowMatchScheduler
 from ..diffusion.base_pipeline import BasePipeline, PipelineUnit
 from ..models.magi2_preview_dit import Magi2PreviewDiT, Modality, VarlenHandler
 from ..models.magi2_refiner_dit import Magi2RefinerDiT, FFAHandler, VarlenHandler as RefinerVarlenHandler
@@ -24,9 +23,9 @@ class Magi2Pipeline(BasePipeline):
 
     def __init__(self, device=get_device_type(), torch_dtype=torch.bfloat16):
         super().__init__(device=device, torch_dtype=torch_dtype, height_division_factor=16, width_division_factor=16)
-        self.scheduler = FlowUniPCScheduler(shift=7.0)
-        self.scheduler_audio = FlowUniPCScheduler(shift=7.0)
-        self.scheduler_refiner = FlowUniPCScheduler(shift=5.0)
+        self.scheduler = FlowMatchScheduler("MAGI-2")
+        self.scheduler_audio = FlowMatchScheduler("MAGI-2")
+        self.scheduler_refiner = FlowMatchScheduler("MAGI-2")
         self.text_encoder: Magi2TextEncoder = None
         self.dit: Magi2PreviewDiT = None
         self.refiner_dit: Magi2RefinerDiT = None
@@ -52,6 +51,26 @@ class Magi2Pipeline(BasePipeline):
         self.model_fn = model_fn_magi2
         self.model_fn_refiner = model_fn_magi2_refiner
         self.compilable_models = ["dit", "refiner_dit"]
+        self.default_negative_prompt = (
+            "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, "
+            "overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly "
+            "drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy "
+            "background, three legs, many people in the background, walking backwards"
+            ", low quality, worst quality, poor quality, noise, background noise, hiss, hum, buzz, crackle, static, "
+            "compression artifacts, MP3 artifacts, digital clipping, distortion, muffled, muddy, unclear, echo, reverb, "
+            "room echo, over-reverberated, hollow sound, distant, washed out, harsh, shrill, piercing, grating, tinny, "
+            "thin sound, boomy, bass-heavy, flat EQ, over-compressed, abrupt cut, jarring transition, sudden silence, "
+            "looping artifact, music, instrumental, sirens, alarms, crowd noise, unrelated sound effects, chaotic, "
+            "disorganized, messy, cheap sound"
+            ", emotionless, flat delivery, deadpan, lifeless, apathetic, robotic, mechanical, monotone, flat intonation, "
+            "undynamic, boring, reading from a script, AI voice, synthetic, text-to-speech, TTS, insincere, fake emotion, "
+            "exaggerated, overly dramatic, melodramatic, cheesy, cringey, hesitant, unconfident, tired, weak voice, "
+            "stuttering, stammering, mumbling, slurred speech, mispronounced, bad articulation, lisp, vocal fry, creaky "
+            "voice, mouth clicks, lip smacks, wet mouth sounds, heavy breathing, audible inhales, plosives, p-pops, "
+            "coughing, clearing throat, sneezing, speaking too fast, rushed, speaking too slow, dragged out, unnatural "
+            "pauses, awkward silence, choppy, disconnected, multiple speakers, two voices, background talking, out of tune, "
+            "off-key, autotune artifacts"
+        )
 
     @staticmethod
     def from_pretrained(
@@ -130,7 +149,7 @@ class Magi2Pipeline(BasePipeline):
         self,
         # Prompt
         prompt: str,
-        negative_prompt: str = None,
+        negative_prompt: str = "",
         video_cfg_scale: float = 5.0,
         audio_cfg_scale: float = 7.0,
         # Shape
@@ -142,8 +161,6 @@ class Magi2Pipeline(BasePipeline):
         # Steps
         num_inference_steps: int = 100,
         shift: float = 7.0,
-        use_gradient_checkpointing: bool = False,
-        use_gradient_checkpointing_offload: bool = False,
         progress_bar_cmd=tqdm,
         # Image to Video
         input_image=None,
@@ -155,93 +172,38 @@ class Magi2Pipeline(BasePipeline):
         refiner_num_inference_steps: int = 5,
         refiner_shift: float = 5.0,
         refiner_cfg_scale: float = 2.0,
-        noise_value: int = 220,
-        # Stage checkpoint / resume (experiment protocol)
-        save_latent_path: str = None,
-        resume_stage: str = None,
-        resume_path: str = None,
+        refiner_noise_value: int = 220,
     ):
-        """Generate a 10-second video with synchronized audio, optionally refined to high resolution."""
         # Scheduler
         self.scheduler.set_timesteps(num_inference_steps, shift=shift)
         self.scheduler_audio.set_timesteps(num_inference_steps, shift=shift)
-        cfg_scale = max(video_cfg_scale, audio_cfg_scale)
-        if use_refiner:
-            cfg_scale = max(cfg_scale, refiner_cfg_scale)
+        # For seperate_cfg: unit_runner uses this to decide whether to encode the negative prompt.
+        cfg_scale = max(video_cfg_scale, audio_cfg_scale, refiner_cfg_scale) if use_refiner else max(video_cfg_scale, audio_cfg_scale)
 
         # Parameters
         inputs_posi = {"prompt": prompt}
-        inputs_nega = {"negative_prompt": negative_prompt if negative_prompt is not None else Magi2Unit_PromptEmbedder._DEFAULT_NEGATIVE_PROMPT}
+        inputs_nega = {"negative_prompt": negative_prompt}
         inputs_shared = {
-            # unit_runner only encodes the negative prompt when cfg_scale != 1
             "cfg_scale": cfg_scale,
             "video_cfg_scale": video_cfg_scale, "audio_cfg_scale": audio_cfg_scale,
             "height": height, "width": width,
             "seed": seed, "rand_device": rand_device,
-            "use_gradient_checkpointing": use_gradient_checkpointing,
-            "use_gradient_checkpointing_offload": use_gradient_checkpointing_offload,
-            "input_image": input_image,
-            "use_ref_for_uncond": use_ref_for_uncond,
-            "refiner_height": refiner_height, "refiner_width": refiner_width,
-            "noise_value": noise_value,
+            "input_image": input_image, "use_ref_for_uncond": use_ref_for_uncond,
+            "refiner_height": refiner_height, "refiner_width": refiner_width, "refiner_noise_value": refiner_noise_value,
         }
 
-        save_dir = save_latent_path
-        resume_stage = resume_stage or ""
-        resume_dir = resume_path or save_dir
-
-        def _save_stage(name):
-            if save_dir:
-                os.makedirs(save_dir, exist_ok=True)
-                torch.save({"shared": inputs_shared, "posi": inputs_posi, "nega": inputs_nega},
-                           os.path.join(save_dir, f"stage_{name}.pt"))
-
-        def _load_stage(name):
-            path = os.path.join(resume_dir, f"stage_{name}.pt")
-            try:
-                st = torch.load(path, map_location="cpu", weights_only=True)
-            except Exception:
-                # Self-produced stage checkpoints contain dataclasses (VarlenHandler etc.).
-                st = torch.load(path, map_location="cpu", weights_only=False)
-
-            def dev(o):
-                if torch.is_tensor(o):
-                    return o.to(self.device)
-                if isinstance(o, dict):
-                    return {k: dev(v) for k, v in o.items()}
-                if isinstance(o, (list, tuple)):
-                    return type(o)(dev(v) for v in o)
-                return o
-
-            return dev(st["shared"]), dev(st["posi"]), dev(st["nega"])
-
-        if resume_stage == "preview":
-            inputs_shared, inputs_posi, inputs_nega = _load_stage("encoded")
-        elif resume_stage in ("refiner", "decode"):
-            src = "preview" if resume_stage == "refiner" else ("refiner" if use_refiner else "preview")
-            inputs_shared, inputs_posi, inputs_nega = _load_stage(src)
-        else:
-            for unit in self.units:
-                inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
-            _save_stage("encoded")
+        for unit in self.units:
+            inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
 
         # Denoise
-        if resume_stage not in ("refiner", "decode"):
-            inputs_shared = self.denoise(inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd)
-        if save_latent_path:
-            os.makedirs(save_latent_path, exist_ok=True)
-            torch.save(
-                {"latents": inputs_shared["latents"].cpu(), "audio_latents": inputs_shared["audio_latents"].cpu()},
-                os.path.join(save_latent_path, "latent_post_preview.pt"),
-            )
-        _save_stage("preview")
-        if use_refiner and resume_stage != "decode":
+        inputs_shared = self.denoise(inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd)
+        # Refine
+        if use_refiner:
             self.scheduler_refiner.set_timesteps(refiner_num_inference_steps, shift=refiner_shift)
             for unit in self.refiner_units:
                 inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
             inputs_shared = self.denoise_refiner(inputs_shared, inputs_posi, inputs_nega, refiner_cfg_scale, progress_bar_cmd)
             inputs_shared["latents"] = inputs_shared["refiner_latents"]
-            _save_stage("refiner")
 
         # Decode
         self.load_models_to_device(["turbo_vae"])
@@ -370,26 +332,6 @@ class Magi2Unit_ReferenceImageEmbedder(PipelineUnit):
 
 class Magi2Unit_PromptEmbedder(PipelineUnit):
     _MAX_LENGTH = 7000
-    _DEFAULT_NEGATIVE_PROMPT = (
-        "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, "
-        "overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly "
-        "drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy "
-        "background, three legs, many people in the background, walking backwards"
-        ", low quality, worst quality, poor quality, noise, background noise, hiss, hum, buzz, crackle, static, "
-        "compression artifacts, MP3 artifacts, digital clipping, distortion, muffled, muddy, unclear, echo, reverb, "
-        "room echo, over-reverberated, hollow sound, distant, washed out, harsh, shrill, piercing, grating, tinny, "
-        "thin sound, boomy, bass-heavy, flat EQ, over-compressed, abrupt cut, jarring transition, sudden silence, "
-        "looping artifact, music, instrumental, sirens, alarms, crowd noise, unrelated sound effects, chaotic, "
-        "disorganized, messy, cheap sound"
-        ", emotionless, flat delivery, deadpan, lifeless, apathetic, robotic, mechanical, monotone, flat intonation, "
-        "undynamic, boring, reading from a script, AI voice, synthetic, text-to-speech, TTS, insincere, fake emotion, "
-        "exaggerated, overly dramatic, melodramatic, cheesy, cringey, hesitant, unconfident, tired, weak voice, "
-        "stuttering, stammering, mumbling, slurred speech, mispronounced, bad articulation, lisp, vocal fry, creaky "
-        "voice, mouth clicks, lip smacks, wet mouth sounds, heavy breathing, audible inhales, plosives, p-pops, "
-        "coughing, clearing throat, sneezing, speaking too fast, rushed, speaking too slow, dragged out, unnatural "
-        "pauses, awkward silence, choppy, disconnected, multiple speakers, two voices, background talking, out of tune, "
-        "off-key, autotune artifacts"
-    )
 
     def __init__(self):
         super().__init__(
@@ -958,7 +900,7 @@ class Magi2Unit_RefinerPreparer(PipelineUnit):
 
     def __init__(self):
         super().__init__(
-            input_params=("latents", "refiner_height", "refiner_width", "noise_value", "seed", "rand_device"),
+            input_params=("latents", "refiner_height", "refiner_width", "refiner_noise_value", "seed", "rand_device"),
             output_params=("refiner_latents", "refiner_height", "refiner_width"),
         )
 
@@ -988,7 +930,7 @@ class Magi2Unit_RefinerPreparer(PipelineUnit):
             sigmas = torch.cat([sigmas, sigmas.new_zeros([1])])
         return torch.flip(sigmas, (0,)) if flip else sigmas
 
-    def process(self, pipe: Magi2Pipeline, latents, refiner_height, refiner_width, noise_value, seed, rand_device):
+    def process(self, pipe: Magi2Pipeline, latents, refiner_height, refiner_width, refiner_noise_value, seed, rand_device):
         if latents is None:
             return {}
         refiner_height = refiner_height // self._VAE_STRIDE * self._VAE_STRIDE
@@ -998,12 +940,12 @@ class Magi2Unit_RefinerPreparer(PipelineUnit):
             size=(latents.shape[2] * 2 - 1, refiner_height // self._VAE_STRIDE, refiner_width // self._VAE_STRIDE),
             mode="trilinear", align_corners=True,
         )
-        if noise_value != 0:
+        if refiner_noise_value != 0:
             noise = pipe.generate_noise(
                 refiner_latents.shape, seed=seed, rand_device=rand_device,
                 rand_torch_dtype=torch.float32, torch_dtype=torch.float32,
             )
-            sigma = self.zero_snr_sigmas()[noise_value].to(refiner_latents.device)
+            sigma = self.zero_snr_sigmas()[refiner_noise_value].to(refiner_latents.device)
             refiner_latents = refiner_latents * sigma + noise * (1 - sigma ** 2) ** 0.5
         return {"refiner_latents": refiner_latents, "refiner_height": refiner_height, "refiner_width": refiner_width}
 

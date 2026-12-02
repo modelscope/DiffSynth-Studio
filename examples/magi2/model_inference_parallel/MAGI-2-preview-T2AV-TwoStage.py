@@ -17,7 +17,6 @@ STEPS = 100
 REFINER_STEPS = 5
 OUT_DIR = "output_parallel_twostage"
 DECODE_STEP = 2
-SAVE_LATENT_PATH = os.path.join(OUT_DIR, "latents")
 os.makedirs(OUT_DIR, exist_ok=True)
 
 vram_config = {
@@ -50,10 +49,9 @@ pipe = Magi2Pipeline.from_pretrained(
 pipe.turbo_vae.step_size = DECODE_STEP
 prompt = open("../MAGI-2-preview/assets/sample_000.txt").read().strip()
 video, audio, fps = pipe(
-    prompt=prompt, height=512, width=896, seed=42, num_inference_steps=STEPS,
+    prompt=prompt, negative_prompt=pipe.default_negative_prompt, height=512, width=896, seed=42, num_inference_steps=STEPS,
     use_refiner=True, refiner_height=1088, refiner_width=1920,
     refiner_num_inference_steps=REFINER_STEPS,
-    save_latent_path=SAVE_LATENT_PATH,
 )
 rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
 if rank == 0:
