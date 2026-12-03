@@ -715,14 +715,15 @@ class Attention(nn.Module):
         q = self.q_norm(q, modality_dispatcher=modality_dispatcher)
         k = self.k_norm(k, modality_dispatcher=modality_dispatcher)
 
-        q = q.unsqueeze(0)
-        k = k.unsqueeze(0)
-        v = v.unsqueeze(0)
+        q = modality_dispatcher._inv_permute(q).unsqueeze(0)
+        k = modality_dispatcher._inv_permute(k).unsqueeze(0)
+        v = modality_dispatcher._inv_permute(v).unsqueeze(0)
 
         sin_emb, cos_emb = rope.tensor_split(2, -1)
         q = apply_rotary_emb_torch(q, cos_emb, sin_emb)
         k = apply_rotary_emb_torch(k, cos_emb, sin_emb)
         out = self._sink_attention(q, k, v, varlen_handler)
+        out = modality_dispatcher._permute(out)
         out = out * torch.sigmoid(g)
         out = out.reshape(-1, self.q_size).to(torch.bfloat16)
         return self.linear_proj(out, modality_dispatcher=modality_dispatcher)
@@ -1470,6 +1471,7 @@ class TransformerBlock(nn.Module):
     ) -> torch.Tensor:
         x = x.to(torch.bfloat16)
         modality_dispatcher = ModalityDispatcher(modality_mapping, 3)
+        x = modality_dispatcher._permute(x)
         for layer in self.layers:
             x = gradient_checkpoint_forward(
                 layer,
@@ -1480,7 +1482,7 @@ class TransformerBlock(nn.Module):
                 varlen_handler=varlen_handler,
                 modality_dispatcher=modality_dispatcher,
             )
-        return x
+        return modality_dispatcher._inv_permute(x)
 
 
 def _initialize_magi2_skip_load_weights(module: nn.Module) -> None:
@@ -1620,7 +1622,6 @@ class Magi2PreviewDiT(nn.Module):
         time_mask = modality_mapping == Modality.TIME
         modality_mapping = modality_mapping.clone()
         modality_mapping[time_mask] = Modality.TEXT
-        modality_dispatcher = ModalityDispatcher(modality_mapping, 3)
         video_idx = (modality_mapping == Modality.VIDEO).nonzero().flatten()
         audio_idx = (modality_mapping == Modality.AUDIO).nonzero().flatten()
         text_idx = (modality_mapping == Modality.TEXT).nonzero().flatten()
@@ -1630,11 +1631,6 @@ class Magi2PreviewDiT(nn.Module):
         if time_token_sequence is not None and time_token_sequence.shape[-1] > 0:
             x[:, : time_token_sequence.shape[-1]] = time_token_sequence.to(x.dtype)
 
-        # Group tokens by modality once here; preview attention is full (permutation-equivariant),
-        # so the block stack runs in this single grouped order with rope permuted alongside x.
-        x = modality_dispatcher._permute(x)
-        rope = modality_dispatcher._permute(rope)
-        modality_mapping = modality_dispatcher._permute(modality_mapping)
         x = self.block(
             x,
             rope,
@@ -1643,6 +1639,5 @@ class Magi2PreviewDiT(nn.Module):
             use_gradient_checkpointing=use_gradient_checkpointing,
             use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
         )
-        x = modality_dispatcher._inv_permute(x)
         x_out = self.post_adapter(x, video_idx, audio_idx)
         return x_out

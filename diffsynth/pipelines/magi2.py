@@ -1,4 +1,4 @@
-import json, math, re
+import json, math
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -163,7 +163,7 @@ class Magi2Pipeline(BasePipeline):
         shift: float = 7.0,
         progress_bar_cmd=tqdm,
         # Image to Video
-        input_image=None,
+        reference_images=None,
         use_ref_for_uncond: bool = True,
         # Refiner
         use_refiner: bool = False,
@@ -188,7 +188,7 @@ class Magi2Pipeline(BasePipeline):
             "video_cfg_scale": video_cfg_scale, "audio_cfg_scale": audio_cfg_scale,
             "height": height, "width": width,
             "seed": seed, "rand_device": rand_device,
-            "input_image": input_image, "use_ref_for_uncond": use_ref_for_uncond,
+            "reference_images": reference_images, "use_ref_for_uncond": use_ref_for_uncond,
             "refiner_height": refiner_height, "refiner_width": refiner_width, "refiner_noise_value": refiner_noise_value,
         }
 
@@ -234,31 +234,23 @@ class Magi2Unit_ReferenceImageEmbedder(PipelineUnit):
     def __init__(self):
         super().__init__(
             take_over=True,
-            input_params=("input_image", "height", "width", "use_ref_for_uncond"),
+            input_params=("reference_images", "height", "width", "use_ref_for_uncond"),
             output_params=("ref_image_feat", "ref_image_feat_len", "ref_image_ids"),
             onload_model_names=("vae",),
         )
 
     @staticmethod
-    def parse_image_paths(image):
-        if image is None:
-            return {}
-        if not isinstance(image, str):
-            return {"<Figure 1>": image}
-        value = image.strip()
-        if not value:
-            return {}
-        if value.startswith("{"):
-            return {str(k): str(v) for k, v in json.loads(value).items()}
-        return {"<Figure 1>": value}
-
-    @staticmethod
-    def parse_figure_id(token_key):
-        match = re.search(r"\d+", token_key)
-        return int(match.group()) if match else 1
+    def parse_reference_images(images):
+        if images is None:
+            return []
+        if not isinstance(images, (list, tuple)):
+            images = [images]
+        return [img for img in images if img is not None]
 
     @staticmethod
     def ensure_figure_tokens(prompt):
+        if "<Figure 1>" in prompt:
+            return prompt
         try:
             prompt_obj = json.loads(prompt)
             if not isinstance(prompt_obj, dict):
@@ -308,19 +300,20 @@ class Magi2Unit_ReferenceImageEmbedder(PipelineUnit):
         return pipe.vae.encode([pixels[0]], device=pipe.device)[0].unsqueeze(0)
 
     def process(self, pipe: Magi2Pipeline, inputs_shared, inputs_posi, inputs_nega):
-        image_dict = self.parse_image_paths(inputs_shared.get("input_image"))
-        if not image_dict:
+        images = self.parse_reference_images(inputs_shared.get("reference_images"))
+        if not images:
             return inputs_shared, inputs_posi, inputs_nega
         pipe.load_models_to_device(self.onload_model_names)
         height, width = inputs_shared["height"], inputs_shared["width"]
-        feats, figure_ids = [], []
-        for token_key in sorted(image_dict.keys()):
-            feats.append(self.encode_image(pipe, image_dict[token_key], height, width))
-            figure_ids.append(self.parse_figure_id(token_key))
-        ref_image_feat = torch.stack([f.squeeze(0) for f in feats], dim=0).unsqueeze(0)
-        num_images = ref_image_feat.shape[1]
-        latent_h, latent_w = int(ref_image_feat.shape[4]), int(ref_image_feat.shape[5])
-        inputs_shared["ref_image_feat_len"] = torch.tensor([[[latent_h, latent_w]] * num_images], dtype=torch.long)
+        feats = [self.encode_image(pipe, img, height, width) for img in images]
+        figure_ids = list(range(1, len(feats) + 1))
+        patches, feat_len = [], []
+        for f in feats:
+            _, _, _, h_k, w_k = f.shape
+            patches.append(rearrange(f[0], "c t h w -> (t h w) c"))
+            feat_len.append([h_k, w_k])
+        ref_image_feat = torch.cat(patches, dim=0)
+        inputs_shared["ref_image_feat_len"] = torch.tensor([feat_len], dtype=torch.long)
         inputs_shared["ref_image_ids"] = torch.tensor([figure_ids], dtype=torch.long)
         inputs_posi["prompt"] = self.ensure_figure_tokens(inputs_posi["prompt"])
         inputs_posi["ref_image_feat"] = ref_image_feat
@@ -741,7 +734,7 @@ class Magi2Unit_PackedSequenceBuilder(PipelineUnit):
             return []
         return [
             int(ref_image_feat_len[0, k, 0]) * int(ref_image_feat_len[0, k, 1])
-            for k in range(ref_image_feat.shape[1])
+            for k in range(ref_image_feat_len.shape[1])
         ]
 
     @staticmethod
@@ -752,9 +745,11 @@ class Magi2Unit_PackedSequenceBuilder(PipelineUnit):
         video_tokens = rearrange(latents[0], "c t h w -> (t h w) c")
         tensors = [video_tokens, audio_latents[0], prompt_embeds[0]]
         if ref_image_feat is not None and special_token_embeds is not None:
+            cursor = 0
             for k, num in enumerate(ref_image_token_nums):
                 tensors.append(special_token_embeds[0, k].unsqueeze(0))
-                tensors.append(rearrange(ref_image_feat[0, k], "c t h w -> (t h w) c")[:num])
+                tensors.append(ref_image_feat[cursor:cursor + num])
+                cursor += num
         max_channel = max(t.shape[-1] for t in tensors)
         return torch.cat(
             [

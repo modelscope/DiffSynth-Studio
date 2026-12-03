@@ -43,7 +43,7 @@ pipe.turbo_vae.step_size = DECODE_STEP
 prompt = open("../MAGI-2-preview/assets/sample_000.txt").read().strip()
 video, audio, fps = pipe(
     prompt=prompt, negative_prompt=pipe.default_negative_prompt, height=512, width=896, seed=42, num_inference_steps=STEPS,
-    input_image="../MAGI-2-preview/assets/sample_000.jpeg",
+    reference_images=["../MAGI-2-preview/assets/sample_000.jpeg"],
 )
 rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
 if rank == 0:

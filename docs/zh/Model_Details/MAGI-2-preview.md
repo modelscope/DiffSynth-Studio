@@ -78,7 +78,7 @@ sf.write("audio_MAGI-2-preview-T2AV.wav", audio.T.numpy(), 44100)
 * `use_gradient_checkpointing`: 是否启用 gradient checkpointing，默认为 `False`。
 * `use_gradient_checkpointing_offload`: 是否将 gradient checkpointing 卸载到内存中，默认为 `False`。
 * `progress_bar_cmd`: 进度条，默认为 `tqdm.tqdm`，可通过设置为 `lambda x: x` 来屏蔽进度条。
-* `input_image`: 图生音视频的参考图像（路径或 PIL 图像）。参考图被编码为参考 token，不替换首帧 latent；默认为 `None`，即文生音视频。
+* `reference_images`: 图生音视频的参考图像有序列表（路径或 PIL 图像）。第 i 张（0-based）绑定 `<Figure i+1>`，第一张为首帧参考。参考图被编码为参考 token，不替换首帧 latent；默认为 `None`，即文生音视频。
 * `use_ref_for_uncond`: CFG 负向分支是否保留参考图，默认为 `True`。
 * `use_refiner`: 是否启用两阶段 refiner，将 preview 结果精修到高分辨率，默认为 `False`。启用时需额外加载 refiner 权重。
 * `refiner_height`: refiner 阶段的视频高度，默认值为 1088。

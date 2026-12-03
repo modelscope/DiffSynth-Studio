@@ -78,7 +78,7 @@ The input parameters for `Magi2Pipeline` inference include:
 * `use_gradient_checkpointing`: Whether to enable gradient checkpointing, defaults to `False`.
 * `use_gradient_checkpointing_offload`: Whether to offload gradient checkpointing to CPU memory, defaults to `False`.
 * `progress_bar_cmd`: Progress bar, defaults to `tqdm.tqdm`. Set to `lambda x: x` to disable the progress bar.
-* `input_image`: Reference image for image-to-audio-video generation (a path or a PIL image). The reference image is encoded as reference tokens and does not replace the first-frame latent; defaults to `None`, i.e., text-to-audio-video.
+* `reference_images`: Ordered list of reference images (paths or PIL images) for image-to-audio-video generation. The i-th image (0-based) binds to `<Figure i+1>`; the first is the first-frame reference. Images are encoded as reference tokens and do not replace the first-frame latent; defaults to `None`, i.e., text-to-audio-video.
 * `use_ref_for_uncond`: Whether to keep the reference image in the negative CFG branch, defaults to `True`.
 * `use_refiner`: Whether to enable the two-stage refiner that refines the preview result to high resolution, defaults to `False`. The refiner weights must be loaded additionally when enabled.
 * `refiner_height`: Video height of the refiner stage, defaults to 1088.
