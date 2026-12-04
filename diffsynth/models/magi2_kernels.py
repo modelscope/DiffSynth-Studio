@@ -21,7 +21,7 @@ from ..core.attention.flex_attention import get_flex_attention_func
 
 
 # ========================================================================
-#  mHC + RMSNorm triton kernels (vendored from orig)
+#  mHC + RMSNorm triton kernels
 # ========================================================================
 
 @triton.jit
@@ -737,7 +737,7 @@ def _compute_topk_probs_and_indices_torch_impl(
         _, topk_indices = torch.topk(topk_scores, K, dim=-1)
 
     if use_score_matrix_for_topk_probs:
-        # Original variant: normalize the global score matrix before gathering.
+        # Normalize the global score matrix before gathering.
         # Mathematically equivalent to the gather-then-normalize branch below,
         # but numerically different (normalization over different value sets);
         # kept to reproduce old results exactly if needed.

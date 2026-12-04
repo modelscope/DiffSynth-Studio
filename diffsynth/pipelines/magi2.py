@@ -137,7 +137,7 @@ class Magi2Pipeline(BasePipeline):
     def decode_audio(self, audio_latents):
         # The audio VAE computes fp32 (computation_dtype=float32 in its ModelConfig).
         waveform = self.audio_vae.decode(audio_latents.squeeze(0).T.to(torch.float32))
-        # 512 -> 441 matches the orig 441/512 time-stretch to 44.1kHz.
+        # Time-stretch 512 -> 441 to output 44.1kHz audio.
         return resample_waveform(waveform.squeeze(0).float(), 512, 441).cpu()
 
     @torch.no_grad()
@@ -613,10 +613,8 @@ class Magi2Unit_NoiseInitializer(PipelineUnit):
         video_frame_length = round(seconds * pipe.fps * 2)
         video_latent_t = (video_frame_length - 1) // self._VAE_STRIDE_T + 1
         audio_latent_l = round(seconds * pipe.audio_latent_fps)
-        # orig draws video then audio sequentially from the global CUDA RNG seeded once.
-        torch.cuda.manual_seed_all(seed if seed is not None else 0)
-        noise = torch.randn((1, self._Z_DIM, video_latent_t, height // 16, width // 16), device=pipe.device, dtype=torch.float32)
-        audio_noise = torch.randn((1, audio_latent_l, self._AUDIO_LATENT_DIM), device=pipe.device, dtype=torch.float32)
+        noise = pipe.generate_noise((1, self._Z_DIM, video_latent_t, height // 16, width // 16), seed=seed, rand_device=rand_device, rand_torch_dtype=torch.float32, torch_dtype=torch.float32)
+        audio_noise = pipe.generate_noise((1, audio_latent_l, self._AUDIO_LATENT_DIM), seed=seed + 1 if seed is not None else None, rand_device=rand_device, rand_torch_dtype=torch.float32, torch_dtype=torch.float32)
         return {"noise": noise, "audio_noise": audio_noise}
 
 
@@ -678,7 +676,7 @@ class Magi2Unit_PackedSequenceBuilder(PipelineUnit):
         na = audio_latents.shape[1]
         nt = prompt_embeds.shape[1]
         nv = t * h * w
-        # Coords stay fp32 (orig rope precision) regardless of latents dtype.
+        # Coords stay fp32 regardless of latents dtype.
         device, dtype = latents.device, torch.float32
         ref_nums = (self.ref_image_token_nums(ref_image_feat, ref_image_feat_len) if special_token_embeds is not None else [])
         coords = [

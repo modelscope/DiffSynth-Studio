@@ -591,7 +591,7 @@ def _attention_with_sink_fa3(q, k, v, cu_seqlens, sinks, softcap):
         softmax_scale, False, -1, -1, 0, softcap, True, None, 1, None, 0,
     )
     if sinks is not None:
-        # Sink LSE correction (same math as orig correct_out_lse_with_sink):
+        # Sink LSE correction:
         # out *= sigmoid(LSE - sink); lse is [H, T], sinks [1, H].
         corr = torch.sigmoid(softmax_lse - sinks[0].float().unsqueeze(-1))
         out = (out * corr.transpose(0, 1).unsqueeze(-1)).to(out.dtype)
@@ -600,8 +600,7 @@ def _attention_with_sink_fa3(q, k, v, cu_seqlens, sinks, softcap):
 
 def _attention_with_sink_sdpa(q, k, v, cu_seqlens, sinks, softcap):
     # Sink is an LSE correction decoupled from the attention kernel: sdpa's flash
-    # backend returns the LSE, then out *= sigmoid(LSE - sink) (same math as the
-    # FA3 correct_out_lse_with_sink path). Portable, no vendor FA3 wheel needed.
+    # backend returns the LSE, then out *= sigmoid(LSE - sink).
     if softcap > 0:
         raise RuntimeError("sdpa sink path does not support softcap")
     num_heads, num_kv = q.shape[1], k.shape[1]
@@ -636,7 +635,7 @@ def flash_attn_with_sink(
     if attn_sinks is not None and attn_sinks.numel() == 0:
         attn_sinks = None
     cu_seqlens = _varlen_cu_seqlens(varlen_handler, q.shape[0], q.device)
-    # Prefer FA3 (orig-exact); fall back to portable sdpa+LSE-sink when unavailable.
+    # Prefer FA3; fall back to portable sdpa+LSE-sink when unavailable.
     if FA3_SINK_AVAILABLE:
         # FA3 needs cu_seqlens[-1] == total tokens; cover an SP padded tail with a
         # trailing zero segment so the output keeps the padded length (block-diagonal
