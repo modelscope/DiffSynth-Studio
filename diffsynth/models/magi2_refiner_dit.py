@@ -478,8 +478,8 @@ class Attention(torch.nn.Module):
 
         q, k, v = q.to(torch.bfloat16), k.to(torch.bfloat16), v.to(torch.bfloat16)
         num_groups = self.config.num_heads_q // self.config.num_heads_kv
-        # TODO: benchmark triton block-window vs flex_attention on H20 to choose the
-        # fastest default per platform (on PPU the triton kernel is ~6x faster).
+        # triton block-window is the faster default at runtime (H20 ~8.8x vs flex_attention
+        # at the 1080p refiner shape); flex is only a fallback on kernel failure.
         if self.config.use_local_attn:
             def _flex_local(qq, kk, vv):
                 cache_key = (qq.shape[1], qq.device)

@@ -329,6 +329,7 @@ class BasePipeline(torch.nn.Module):
                 state_dict=model_config.state_dict,
                 quantize=model_config.quantize,
                 parallel_config=parallel_config,
+                pin_memory=model_config.pin_memory,
             )
         return model_pool
     

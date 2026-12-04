@@ -1,7 +1,18 @@
 from safetensors import safe_open
-import torch, os
+import torch, os, weakref
 
 from ..device import resolve_device
+
+
+def _pin_exact(tensor):
+    nbytes = tensor.numel() * tensor.element_size()
+    if nbytes == 0 or not torch.cuda.is_available():
+        return tensor.pin_memory()
+    out = tensor.clone()
+    if int(torch.cuda.cudart().cudaHostRegister(out.data_ptr(), nbytes, 0)) == 0:
+        weakref.finalize(out.untyped_storage(), torch.cuda.cudart().cudaHostUnregister, out.data_ptr())
+        return out
+    return tensor.pin_memory()
 
 
 class SafetensorsCompatibleTensor:
@@ -29,10 +40,11 @@ class SafetensorsCompatibleBinaryLoader:
 
 class DiskMap:
 
-    def __init__(self, path, device, torch_dtype=None, state_dict_converter=None, buffer_size=10**9):
+    def __init__(self, path, device, torch_dtype=None, state_dict_converter=None, buffer_size=10**9, *, pin_memory: bool = False):
         self.path = path if isinstance(path, list) else [path]
         self.device = resolve_device(device)
         self.torch_dtype = torch_dtype
+        self.pin_memory = pin_memory
         if os.environ.get('DIFFSYNTH_DISK_MAP_BUFFER_SIZE') is not None:
             self.buffer_size = int(os.environ.get('DIFFSYNTH_DISK_MAP_BUFFER_SIZE'))
         else:
@@ -44,7 +56,7 @@ class DiskMap:
             for name in file.keys():
                 self.name_map[name] = file_id
         self.rename_dict = self.fetch_rename_dict(state_dict_converter)
-        
+
     def flush_files(self):
         if len(self.files) == 0:
             for path in self.path:
@@ -62,10 +74,15 @@ class DiskMap:
         if self.rename_dict is not None: name = self.rename_dict[name]
         file_id = self.name_map[name]
         param = self.files[file_id].get_tensor(name)
-        if self.torch_dtype is not None and isinstance(param, torch.Tensor):
-            param = param.to(self.torch_dtype)
-        if isinstance(param, torch.Tensor) and param.device.type == "cpu":
-            param = param.clone()
+        if self.pin_memory and isinstance(param, torch.Tensor) and param.device.type == "cpu":
+            if self.torch_dtype is not None and param.dtype != self.torch_dtype:
+                param = param.to(self.torch_dtype)
+            param = _pin_exact(param)
+        else:
+            if self.torch_dtype is not None and isinstance(param, torch.Tensor):
+                param = param.to(self.torch_dtype)
+            if isinstance(param, torch.Tensor) and param.device.type == "cpu":
+                param = param.clone()
         if isinstance(param, torch.Tensor):
             self.num_params += param.numel()
         if self.num_params > self.buffer_size:
@@ -104,8 +121,8 @@ class SliceDiskMap(DiskMap):
     is one consumer, but any partial-read use fits.
     """
 
-    def __init__(self, path, device, slices, torch_dtype=None, state_dict_converter=None, buffer_size=10**9):
-        super().__init__(path, device, torch_dtype=torch_dtype, state_dict_converter=state_dict_converter, buffer_size=buffer_size)
+    def __init__(self, path, device, slices, torch_dtype=None, state_dict_converter=None, buffer_size=10**9, *, pin_memory: bool = False):
+        super().__init__(path, device, torch_dtype=torch_dtype, state_dict_converter=state_dict_converter, buffer_size=buffer_size, pin_memory=pin_memory)
         self.slices = slices
 
     def __getitem__(self, name):

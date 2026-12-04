@@ -43,7 +43,7 @@ class ModelPool:
             return False
         return parallel_context.get_fsdp_mesh() is not None
 
-    def load_model_file(self, config, path, vram_config, vram_limit=None, state_dict=None, quantize=None, parallel_config=None):
+    def load_model_file(self, config, path, vram_config, vram_limit=None, state_dict=None, quantize=None, parallel_config=None, pin_memory=False):
         model_class = self.import_model_class(config["model_class"])
         # Resolve the quant config only after the model class import: a model file may
         # register its own method/backend at import time (e.g. `ideogram4_fp8`), and
@@ -71,6 +71,7 @@ class ModelPool:
             quantize=quantize,
             fsdp=shard,
             parallel_config=parallel_config,
+            pin_memory=pin_memory,
         )
         install_sequence_parallel(model, parallel_config)
         return model
@@ -100,7 +101,7 @@ class ModelPool:
             return QuantizeConfig(**registered)
         return quantize
 
-    def auto_load_model(self, path, vram_config=None, vram_limit=None, clear_parameters=False, state_dict=None, quantize=None, parallel_config=None):
+    def auto_load_model(self, path, vram_config=None, vram_limit=None, clear_parameters=False, state_dict=None, quantize=None, parallel_config=None, pin_memory=False):
         print(f"Loading models from: {json.dumps(path, indent=4)}")
         if vram_config is None:
             vram_config = self.default_vram_config()
@@ -108,7 +109,7 @@ class ModelPool:
         loaded = False
         for config in MODEL_CONFIGS:
             if config["model_hash"] == model_hash:
-                model = self.load_model_file(config, path, vram_config, vram_limit=vram_limit, state_dict=state_dict, quantize=quantize, parallel_config=parallel_config)
+                model = self.load_model_file(config, path, vram_config, vram_limit=vram_limit, state_dict=state_dict, quantize=quantize, parallel_config=parallel_config, pin_memory=pin_memory)
                 if clear_parameters: self.clear_parameters(model)
                 self.model.append(model)
                 model_name = config["model_name"]

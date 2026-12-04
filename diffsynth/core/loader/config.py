@@ -56,6 +56,7 @@ class ModelConfig:
     preparing_dtype: Optional[torch.dtype] = None
     computation_device: Optional[Union[str, torch.device]] = None
     computation_dtype: Optional[torch.dtype] = None
+    pin_memory: bool = False
     clear_parameters: bool = False
     state_dict: Dict[str, torch.Tensor] = None
     quantize: Optional[Union[QuantizeConfig, MixedQuantizeConfig]] = None
