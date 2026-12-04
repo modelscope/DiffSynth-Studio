@@ -1,4 +1,5 @@
 import torch
+from PIL import Image
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
 
@@ -14,5 +15,5 @@ pipe = Magi2Pipeline.from_pretrained(
     ],
 )
 prompt = open("../MAGI-2-preview/assets/sample_000.txt").read().strip()
-video, audio, fps = pipe(prompt=prompt, negative_prompt=pipe.default_negative_prompt, reference_images=["../MAGI-2-preview/assets/sample_000.jpeg"], height=512, width=896, seed=42, num_inference_steps=100)
+video, audio, fps = pipe(prompt=prompt, negative_prompt=pipe.default_negative_prompt, reference_images=[Image.open("../MAGI-2-preview/assets/sample_000.jpeg")], height=512, width=896, seed=42, num_inference_steps=100)
 write_video_audio(video, audio, "video_MAGI-2-preview-I2AV.mp4", fps=fps, audio_sample_rate=44100, video_quality=8)

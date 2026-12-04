@@ -5,6 +5,7 @@ Image+text to video+audio, 540p, CFG parallel (cfg_size=2) + Ulysses SP + head-s
 import os
 
 import torch
+from PIL import Image
 import numpy as np
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
@@ -43,7 +44,7 @@ pipe.turbo_vae.step_size = DECODE_STEP
 prompt = open("../MAGI-2-preview/assets/sample_000.txt").read().strip()
 video, audio, fps = pipe(
     prompt=prompt, negative_prompt=pipe.default_negative_prompt, height=512, width=896, seed=42, num_inference_steps=STEPS,
-    reference_images=["../MAGI-2-preview/assets/sample_000.jpeg"],
+    reference_images=[Image.open("../MAGI-2-preview/assets/sample_000.jpeg")],
 )
 rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
 if rank == 0:

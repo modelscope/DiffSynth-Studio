@@ -97,3 +97,17 @@ class Magi2TextEncoder(torch.nn.Module):
             return_dict=True,
         )
         return outputs.hidden_states[-3]
+
+
+def insert_cjk_split(tokenizer):
+    from tokenizers import Regex, pre_tokenizers
+    cjk_split = pre_tokenizers.Split(
+        pattern=Regex(
+            r"([\u1100-\u11ff\u2e80-\ua4cf\ua840-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF65-\uFFDC\U00020000-\U0002FFFF])"
+        ),
+        behavior="isolated",
+    )
+    tokenizer.backend_tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
+        [cjk_split, tokenizer.backend_tokenizer.pre_tokenizer]
+    )
+    tokenizer._magi2_cjk_split = True

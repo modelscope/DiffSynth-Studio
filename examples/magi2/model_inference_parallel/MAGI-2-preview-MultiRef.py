@@ -7,6 +7,7 @@ The prompt names each <Figure k>; only <Figure 1> gets an automatic hint.
 import os
 
 import torch
+from PIL import Image
 import numpy as np
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
@@ -84,7 +85,7 @@ audio_event_identifiers:audio_wind | audio_panting | audio_paws
 """
 video, audio, fps = pipe(
     prompt=prompt, negative_prompt=pipe.default_negative_prompt, height=512, width=896, seed=42, num_inference_steps=STEPS,
-    reference_images=["21.png", "3.jpg"],
+    reference_images=[Image.open("21.png"), Image.open("3.jpg")], use_ref_for_uncond=True,
 )
 rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
 if rank == 0:

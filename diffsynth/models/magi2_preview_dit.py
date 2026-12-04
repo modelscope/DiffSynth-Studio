@@ -29,6 +29,17 @@ except Exception:
 from . import magi2_kernels as _k
 
 
+def sinusoidal_embedding_1d(dim, position):
+    position = position.to(torch.float32) * 1000.0
+    half = dim // 2
+    freqs = torch.exp(-math.log(10000) * torch.arange(start=0, end=half, dtype=torch.float32, device=position.device) / half)
+    args = position[:, None].float() * freqs[None]
+    embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
+    if dim % 2:
+        embedding = torch.cat([embedding, torch.zeros_like(embedding[:, :1])], dim=-1)
+    return embedding
+
+
 def _use_triton_kernels(x: torch.Tensor) -> bool:
     return x.is_cuda and not torch.is_grad_enabled()
 

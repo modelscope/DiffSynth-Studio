@@ -6,6 +6,7 @@ scene/subject reference. The prompt must name each <Figure k> explicitly (only
 size (the reference encoder stacks them).
 """
 import torch
+from PIL import Image
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
 
@@ -63,7 +64,7 @@ audio_event_identifiers:audio_wind | audio_panting | audio_paws
 video, audio, fps = pipe(
     prompt=prompt,
     negative_prompt=pipe.default_negative_prompt,
-    reference_images=["21.png", "3.jpg"],
+    reference_images=[Image.open("21.png"), Image.open("3.jpg")],
     height=512, width=896, seed=42, num_inference_steps=100,
 )
 write_video_audio(video, audio, "video_MAGI-2-preview-MultiRef.mp4", fps=fps, audio_sample_rate=44100, video_quality=8)
