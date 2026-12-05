@@ -9,6 +9,11 @@ weights of upcoming modules are copied in on a dedicated copy stream. When a
 module's forward begins, it waits only for its own copy to finish (a device
 event) and then computes on the prefetched weights.
 
+Replicas are built on a background worker thread so the main thread never
+blocks on weight materialization: a disk read is blocking CPU I/O that no CUDA
+stream can overlap, and a copy from non-pinned CPU memory is synchronous too.
+The main thread submits the build and only waits when it consumes the replica.
+
 The prefetch order is learned from execution: the first forward pass records
 the order in which modules run, and later passes prefetch the next modules in
 that order. The order wraps around at the end of a pass, so the first modules
@@ -27,28 +32,36 @@ and DIFFSYNTH_PREFETCH_MIN_BYTES (skip modules smaller than this).
 import itertools
 import os
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
 _STREAM_APIS = ("Stream", "current_stream", "stream", "mem_get_info", "memory_reserved", "memory_allocated")
 
 
-def _stream_backend(device_type):
+def _stream_supported(device_type):
+    """Whether the torch device backend exposes the stream/memory APIs prefetch needs."""
     backend = getattr(torch, device_type, None)
-    if backend is not None and all(hasattr(backend, api) for api in _STREAM_APIS):
-        return backend
-    return None
+    return backend is not None and all(hasattr(backend, api) for api in _STREAM_APIS)
 
 
 class PrefetchScheduler:
-    def __init__(self):
+    def __init__(self, device_type):
         self.order = []
         self.pos = {}
         self.pending = {}
         self.copy_stream = None
+        self._executor = ThreadPoolExecutor(max_workers=1)
+        self.supported = _stream_supported(device_type)
+        if not self.supported:
+            warnings.warn(f"Device '{device_type}' does not support prefetch.")
 
     def consume(self, wrapper):
-        entry = self.pending.pop(id(wrapper), None)
+        """Return wrapper's prefetched replica after waiting on its copy event, or None if not prefetched."""
+        future = self.pending.pop(id(wrapper), None)
+        if future is None:
+            return None
+        entry = future.result()
         if entry is None:
             return None
         replica, event = entry
@@ -56,6 +69,7 @@ class PrefetchScheduler:
         return replica
 
     def advance(self, wrapper, depth):
+        """Record wrapper in the execution trace, or submit prefetch tasks for the next `depth` modules."""
         wid = id(wrapper)
         if wid not in self.pos:
             self.pos[wid] = len(self.order)
@@ -63,32 +77,40 @@ class PrefetchScheduler:
             return
         p = self.pos[wid]
         n = len(self.order)
+        compute_stream = getattr(torch, wrapper.computation_device_type).current_stream()
         for k in range(1, depth + 1):
-            self.prefetch(self.order[(p + k) % n])
+            w = self.order[(p + k) % n]
+            if id(w) not in self.pending:
+                self.pending[id(w)] = self._executor.submit(self.prefetch, w, compute_stream)
 
-    def prefetch(self, wrapper):
-        if not wrapper._prefetch_eligible() or id(wrapper) in self.pending:
-            return
+    def prefetch(self, wrapper, compute_stream):
+        """Build wrapper's replica on the copy stream; return (replica, event) or None. Runs on the worker."""
         nbytes = wrapper._prefetch_nbytes()
         device = wrapper.computation_device
         backend = getattr(torch, wrapper.computation_device_type)
         free_drv, _ = backend.mem_get_info(device)
         cached = backend.memory_reserved(device) - backend.memory_allocated(device)
         if free_drv + cached < nbytes:
-            return
+            return None
         if self.copy_stream is None:
             self.copy_stream = backend.Stream(device=device)
         try:
-            replica = wrapper.cast_to(wrapper.module, wrapper.computation_dtype, device, copy_stream=self.copy_stream)
+            with backend.stream(compute_stream):
+                if wrapper.disk_offload and wrapper.onload_device == "disk":
+                    replica = wrapper.load_from_disk(wrapper.computation_dtype, device, copy_module=True, copy_stream=self.copy_stream)
+                else:
+                    replica = wrapper.cast_to(wrapper.module, wrapper.computation_dtype, device, copy_stream=self.copy_stream)
             event = self.copy_stream.record_event()
         except torch.OutOfMemoryError:
-            return
-        self.pending[id(wrapper)] = (replica, event)
+            return None
+        return replica, event
 
     def discard(self, wrapper):
+        """Drop wrapper's pending prefetch replica, if any (e.g. it became GPU-resident)."""
         self.pending.pop(id(wrapper), None)
 
     def invalidate(self, wrapper):
+        """Drop wrapper's pending replica and remove it from the execution trace."""
         self.discard(wrapper)
         wid = id(wrapper)
         if wid in self.pos:
@@ -100,10 +122,11 @@ class PrefetchScheduler:
 _scheduler = None
 
 
-def get_scheduler():
+def get_scheduler(device_type):
+    """Return the process-wide PrefetchScheduler singleton for the given computation device type."""
     global _scheduler
     if _scheduler is None:
-        _scheduler = PrefetchScheduler()
+        _scheduler = PrefetchScheduler(device_type)
     return _scheduler
 
 
@@ -112,6 +135,7 @@ class PrefetchMixin:
     prefetch_min_bytes = int(os.environ.get("DIFFSYNTH_PREFETCH_MIN_BYTES", 64 * 1024**2))
 
     def _prefetch_nbytes(self):
+        """Total bytes of the module's parameters and buffers."""
         return sum(
             t.numel() * t.element_size()
             for t in itertools.chain(self.module.parameters(), self.module.buffers())
@@ -119,21 +143,18 @@ class PrefetchMixin:
         )
 
     def _prefetch_eligible(self):
+        """Whether wrapper is a streaming module large enough to prefetch."""
         if self.prefetch_depth <= 0 or self.state != 1:
-            return False
-        if _stream_backend(self.computation_device_type) is None:
-            warnings.warn(f"Device '{self.computation_device_type}' does not support prefetch.")
-            return False
-        if self.disk_offload and self.onload_device == "disk":
             return False
         if (self.onload_dtype, self.onload_device) == (self.computation_dtype, self.computation_device):
             return False
         return self._prefetch_nbytes() >= self.prefetch_min_bytes
 
     def computation(self):
+        """Return the computation module, consuming a prefetched replica when one is ready."""
         if self.prefetch_depth > 0:
-            scheduler = get_scheduler()
-            if self._prefetch_eligible():
+            scheduler = get_scheduler(self.computation_device_type)
+            if scheduler.supported and self._prefetch_eligible():
                 replica = scheduler.consume(self)
                 if replica is None:
                     replica = super().computation()
@@ -144,6 +165,7 @@ class PrefetchMixin:
         return super().computation()
 
     def offload(self):
+        """Invalidate prefetch state for this wrapper, then offload it."""
         if self.prefetch_depth > 0:
-            get_scheduler().invalidate(self)
+            get_scheduler(self.computation_device_type).invalidate(self)
         super().offload()
