@@ -36,11 +36,11 @@ Buffer size in disk mapping. Default is 1B (1000000000). Larger values occupy mo
 
 ## `DIFFSYNTH_PREFETCH_DEPTH`
 
-Depth of asynchronous weight prefetch (how many modules to prefetch ahead) in CPU-offload inference. Default is `1`; set `0` to disable. When enabled, while a streaming module (a layer not resident in GPU memory) is computing, the weights of upcoming modules are copied to the GPU on a dedicated CUDA stream, hiding part of the copy time. Must be chosen together with `DIFFSYNTH_PREFETCH_MIN_BYTES`: measured on MAGI-2-preview single-card CPU offload, `2` with a 64 MiB threshold gives ~11% speedup (best combination); `1` with a 256 MiB threshold gives ~7%; `3` or more may OOM because in-flight replicas plus activations exceed the reserved memory headroom, and is not recommended. Only effective for models using the `layer_fast` Fast wrappers with weights resident in pinned CPU memory.
+Depth of asynchronous weight prefetch (how many modules to prefetch ahead). Default is `1`; set `0` to disable. When enabled, while a streaming module (a layer not resident in GPU memory) is computing, the weights of upcoming modules are copied to the GPU on a dedicated device stream by a background worker, overlapping weight transfer with compute to hide copy time. Applies to both CPU offload and disk offload (disk reads also run on the background worker). A larger depth keeps more in-flight replicas and uses more GPU memory. On device backends lacking the required stream/memory APIs, prefetch is turned off with a one-time warning.
 
 ## `DIFFSYNTH_PREFETCH_MIN_BYTES`
 
-Minimum own-weight byte size for a module to participate in asynchronous prefetch. Default is `67108864` (64 MiB). Only streaming modules at least this large are prefetched. This value interacts with the prefetch depth: at depth `1`, lowering the threshold (32/16 MiB) lets small modules into the prefetch chain and delays the copies of large modules, degrading the speedup; at depth `2`, combining with 64 MiB compensates for that delay and achieves the best speedup. Recommended combination: `DIFFSYNTH_PREFETCH_DEPTH=2` + `DIFFSYNTH_PREFETCH_MIN_BYTES=67108864`.
+Minimum own-weight byte size for a module to participate in asynchronous prefetch. Default is `67108864` (64 MiB). Only streaming modules at least this large are prefetched; smaller modules are copied synchronously.
 
 ## `DIFFSYNTH_DOWNLOAD_SOURCE`
 

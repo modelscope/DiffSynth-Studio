@@ -200,6 +200,25 @@ vram_config = {
 
 显存管理可以与模型量化同时启用，模型量化会带来精度损失，但可以让更多模型参数保存在显存中，从而避免 Offload 到内存和硬盘中带来的速度损失，请参考[模型量化](./Quantization.md)。
 
+## Pinned Memory（页锁定内存）
+
+CPU Offload 与 Disk Offload 下，权重在计算前都要从 host 内存拷贝到 GPU。默认的可分页内存走较慢的同步拷贝路径；在 `ModelConfig` 中设置 `pin_memory=True`，框架会把 CPU 侧权重放入页锁定（pinned）内存，使 H2D 拷贝走高速异步 DMA，并可与计算重叠。
+
+```python
+ModelConfig(model_id="Qwen/Qwen-Image", origin_file_pattern="transformer/diffusion_pytorch_model*.safetensors", pin_memory=True, **vram_config)
+```
+
+pinned 内存常驻、不可换出，会占用相应的 host 内存。Disk Offload 下开启 `pin_memory` 时，权重经 CPU 中转并页锁定后再上传 GPU。
+
+## 异步权重预取
+
+启用流式 offload（动态显存管理或 Disk Offload）时，框架可以在后台线程提前把后续模块的权重拷贝到 GPU，与当前模块的计算重叠，从而隐藏权重搬运耗时。预取对 CPU Offload 与 Disk Offload 均生效，Disk Offload 的盘读也在后台线程完成。通过两个环境变量控制：
+
+* `DIFFSYNTH_PREFETCH_DEPTH`：预取深度（提前预取多少个模块），默认 `1`，设为 `0` 关闭。深度越大，在途副本越多，显存占用越高。
+* `DIFFSYNTH_PREFETCH_MIN_BYTES`：参与预取的模块自有权重字节数下限，默认 `67108864`（64 MiB），更小的模块直接同步拷贝。
+
+详见[环境变量](./Environment_Variables.md)。
+
 ## 选择最佳推理方案
 
 ```mermaid

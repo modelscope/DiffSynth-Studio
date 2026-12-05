@@ -36,11 +36,11 @@ DIFFSYNTH_MODEL_BASE_PATH="./path_to_my_models" python xxx.py
 
 ## `DIFFSYNTH_PREFETCH_DEPTH`
 
-CPU Offload 推理时异步预取的深度（提前预取多少个模块），默认是 `1`，设为 `0` 可关闭。启用后，流式模块（未常驻 GPU 的层）在计算的同时，后续模块的权重会在独立 CUDA stream 上异步拷贝到 GPU，可隐藏部分拷贝耗时。需与 `DIFFSYNTH_PREFETCH_MIN_BYTES` 配合选择：实测 MAGI-2-preview 单卡 CPU Offload 场景下，`2` + 64 MiB 阈值提速约 11%（最优组合）；`1` + 256 MiB 阈值提速约 7%；`3` 及以上可能因在途副本与激活超出显存保留而 OOM，不建议设置。仅对使用 `layer_fast` Fast 包装器、且权重常驻 pinned CPU 的模型生效。
+异步权重预取的深度（提前预取多少个模块），默认是 `1`，设为 `0` 可关闭。启用后，流式模块（未常驻 GPU 的层）在计算的同时，后续模块的权重由后台线程在独立设备 stream 上异步拷贝到 GPU，把权重搬运与计算重叠以隐藏拷贝耗时，适用于 CPU Offload 与 Disk Offload（Disk Offload 的盘读也在后台线程完成）。深度越大，在途副本越多，显存占用越高。设备后端不支持所需 stream/显存 API 时预取自动关闭并给出一次警告。
 
 ## `DIFFSYNTH_PREFETCH_MIN_BYTES`
 
-参与异步预取的模块自有权重字节数下限，默认是 `67108864`（64 MiB）。只有不小于该值的流式模块才会被预取。该值与预取深度存在交互效应：深度为 `1` 时降低阈值（32/16 MiB）会让小模块插入调度链、推迟大模块拷贝，反而劣化；深度为 `2` 时配合 64 MiB 可补偿这一推迟，达到最优提速。推荐组合：`DIFFSYNTH_PREFETCH_DEPTH=2` + `DIFFSYNTH_PREFETCH_MIN_BYTES=67108864`。
+参与异步预取的模块自有权重字节数下限，默认是 `67108864`（64 MiB）。只有不小于该值的流式模块才会被预取，更小的模块直接同步拷贝。
 
 ## `DIFFSYNTH_DOWNLOAD_SOURCE`
 

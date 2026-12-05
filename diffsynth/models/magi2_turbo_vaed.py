@@ -493,7 +493,7 @@ class Magi2TurboVAED(nn.Module):
         decoder_dw_kernel_size: int = 5,
         decoder_spatio_only: Tuple[bool, ...] = (False, True, False, False),
         first_chunk_size: int = 7,
-        step_size: int = 7,
+        step_size: int = 5,
         spatial_compression_ratio: int = 16,
         temporal_compression_ratio: int = 4,
         use_unpatchify: bool = True,

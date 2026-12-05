@@ -7,6 +7,8 @@
 * **序列并行**把一条样本的 token 序列切给多卡，一次前向内部并行。
 * **CFG 并行**把 classifier-free guidance 的正负两次前向分给两组卡，每卡只算一支。适用于带 guidance（`cfg_scale != 1`）的模型。
 
+此外还有两个切**权重**的轴——**专家并行（EP）**与 **FSDP**——把模型权重分片到多卡以降低单卡显存，见下文「专家并行（EP）与 FSDP」。
+
 原理与模型接入见[启用模型的并行推理能力](../Developer_Guide/Enabling_Parallel_Inference.md)，接口见 [`diffsynth.core.distributed`](../API_Reference/core/distributed.md)。
 
 ## 用现成脚本
@@ -69,12 +71,39 @@ parallel_config = ParallelConfig(
 | --- | --- | --- |
 | `ParallelConfig.sequence` | `None` | 序列并行轴；传入 `SequenceParallelConfig(...)` 启用 |
 | `ParallelConfig.cfg` | `None` | CFG 并行轴；传入 `CFGParallelConfig(...)` 启用 |
+| `ParallelConfig.expert` | `None` | 专家并行轴；传入 `ExpertParallelConfig(...)` 启用 |
+| `ParallelConfig.fsdp` | `None` | FSDP 权重分片轴；传入 `FSDPConfig(...)` 启用 |
 | `ParallelConfig.timeout_seconds` | `1800` | 建立通信组的超时秒数 |
 | `SequenceParallelConfig.backend` | `"ulysses"` | 序列并行的交换后端 |
+| `ExpertParallelConfig.ep_size` | `1` | MoE 专家切分的卡数，须整除 MoE 头数 |
+| `FSDPConfig.components` | `()` | 参与 FSDP 分片的组件名；为空表示所有声明了重复 block 的组件 |
 
 **传入哪个轴的配置，就启用哪个轴**；`ParallelConfig()` 不启用任何并行。各轴份数不在配置里，由 `--nproc_per_node` 决定。
 
 `SequenceParallelConfig` 还有一个 `gather_between_blocks`，用于块间存在对完整序列运行的旁路计算的模型。需要它的模型（例如 MOVA）在启用序列并行时自动置位，无需手动配置。
+
+## 专家并行（EP）与 FSDP
+
+序列并行与 CFG 并行切的是**计算**；专家并行与 FSDP 切的是**权重**，用于降低单卡显存、让大模型放得下。
+
+**专家并行（EP）** 面向 MoE 模型：把 MoE 的头（专家）按 `ep_size` 切到多卡，每卡只持有连续的一段完整头，top-k 路由保持 rank 本地，dispatch/combine 走 all-to-all。要求 `MoE 头数 % ep_size == 0`。EP 组是序列轴内部的连续 rank 块，因此可与 Ulysses 序列并行叠加（在 SP 局部分片上再做 EP）。例如 12 头的 MoE 可用 `ep_size=4`。
+
+```python
+from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, CFGParallelConfig, ExpertParallelConfig
+
+parallel_config = ParallelConfig(
+    sequence=SequenceParallelConfig(backend="ulysses"),
+    cfg=CFGParallelConfig(),
+    expert=ExpertParallelConfig(ep_size=4),
+)
+```
+
+**FSDP** 把指定组件的重复 block 用 FSDP2（`fully_shard`）切到所有卡，前向后重新分片（`reshard_after_forward`），计算时按需聚合权重。`FSDPConfig(components=("dit",))` 只分片列出的组件，留空则分片所有声明了重复 block 的组件。
+
+约束：
+
+* EP 与 FSDP **不能作用于同一个模型**。
+* 被 FSDP 分片的组件**不能同时启用显存管理（`vram_limit`）或量化**。
 
 ## 选几张卡
 
