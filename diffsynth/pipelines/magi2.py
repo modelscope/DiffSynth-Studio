@@ -1,4 +1,4 @@
-import json, math
+import itertools, json, math
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -8,6 +8,7 @@ from tqdm import tqdm
 
 from ..core import ModelConfig
 from ..core.device.npu_compatible_device import get_device_type
+from ..core.distributed import parallel_context
 from ..diffusion import FlowMatchScheduler
 from ..diffusion.base_pipeline import BasePipeline, PipelineUnit
 from ..models.magi2_preview_dit import Magi2PreviewDiT, Modality, VarlenHandler, sinusoidal_embedding_1d
@@ -97,9 +98,17 @@ class Magi2Pipeline(BasePipeline):
         pipe.vram_management_enabled = pipe.check_vram_management_state()
         return pipe
 
-    def denoise_preview(self, inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd=tqdm):
+    def _cfg_merged_model_fn(self, model_fn, cfg_scale, inputs_shared, inputs_posi, inputs_nega, **inputs_others):
+        keys = ("prompt_embeds", "packed", "ref_image_feat", "special_token_embeds")
+        merged = {k: [inputs_posi.get(k), inputs_nega.get(k)] for k in keys}
+        noise_pred_posi, noise_pred_nega = model_fn_magi2_merged(**merged, **inputs_shared, **inputs_others)
+        return self._combine_cfg(noise_pred_posi, noise_pred_nega, cfg_scale)
+
+    def denoise_preview(self, inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd=tqdm, cfg_merge=False):
         self.load_models_to_device(self.in_iteration_models)
         models = {name: getattr(self, name) for name in self.in_iteration_models}
+        mergeable = cfg_merge and (video_cfg_scale != 1.0 or audio_cfg_scale != 1.0) and parallel_context.get_cfg_group() is None
+        cfg_func = self._cfg_merged_model_fn if mergeable else self.cfg_guided_model_fn
         for progress_id, timestep in enumerate(progress_bar_cmd(self.scheduler.timesteps)):
             timestep = timestep.unsqueeze(0).to(device=self.device)
             inputs_model = {
@@ -107,7 +116,7 @@ class Magi2Pipeline(BasePipeline):
                 "latents": inputs_shared["latents"].to(self.torch_dtype),
                 "audio_latents": inputs_shared["audio_latents"].to(self.torch_dtype),
             }
-            video_pred, audio_pred = self.cfg_guided_model_fn(
+            video_pred, audio_pred = cfg_func(
                 self.model_fn, (video_cfg_scale, audio_cfg_scale),
                 inputs_model, inputs_posi, inputs_nega,
                 **models, timestep=timestep, progress_id=progress_id
@@ -169,7 +178,8 @@ class Magi2Pipeline(BasePipeline):
         refiner_num_inference_steps: int = 5,
         refiner_shift: float = 5.0,
         refiner_cfg_scale: float = 2.0,
-        refiner_noise_value: int = 220
+        refiner_noise_value: int = 220,
+        cfg_merge: bool = False,
     ):
         # Scheduler
         self.scheduler.set_timesteps(num_inference_steps, shift=shift)
@@ -193,7 +203,7 @@ class Magi2Pipeline(BasePipeline):
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
 
         # Denoise
-        inputs_shared = self.denoise_preview(inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd)
+        inputs_shared = self.denoise_preview(inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd, cfg_merge=cfg_merge)
         # Refine
         if use_refiner:
             self.scheduler_refiner.set_timesteps(refiner_num_inference_steps, shift=refiner_shift)
@@ -776,6 +786,55 @@ def model_fn_magi2(
     video = rearrange(output[:nv, : packed["video_channel"]], "(t h w) c -> c t h w", t=vt, h=vh, w=vw).unsqueeze(0)
     audio = output[nv : nv + na, : packed["audio_channel"]].unsqueeze(0)
     return video.float(), audio.float()
+
+
+def model_fn_magi2_merged(
+    dit: Magi2PreviewDiT,
+    latents=None,
+    audio_latents=None,
+    prompt_embeds=None,
+    packed=None,
+    timestep=None,
+    use_gradient_checkpointing=False,
+    use_gradient_checkpointing_offload=False,
+    ref_image_feat=None,
+    special_token_embeds=None,
+    **kwargs
+):
+    """Isomorphic multi-branch variant of model_fn_magi2: each step mirrors the
+    single-branch original, with per-branch lists concatenated into one varlen
+    call. Returns one (video, audio) pair per branch."""
+    t = timestep.reshape(-1)[0].to(device=latents.device, dtype=torch.float32) / 1000.0
+    x = [
+        pack_tokens(
+            latents, audio_latents, pe,
+            ref_image_feat=rif, special_token_embeds=ste,
+            ref_image_token_nums=pk["ref_image_token_nums"]
+        )
+        for pk, pe, rif, ste in zip(packed, prompt_embeds, ref_image_feat, special_token_embeds)
+    ]
+    time_tokens = [time_token_sequence(pk, t) for pk in packed]
+    seqlens = [xi.shape[0] for xi in x]
+    cu = [0, *itertools.accumulate(seqlens)]
+    cu_seqlens = torch.tensor(cu, dtype=torch.int32, device=latents.device)
+    output = dit(
+        torch.cat(x, dim=0),
+        torch.cat([pk["coords_mapping"] for pk in packed], dim=0),
+        torch.cat([pk["modality_mapping"] for pk in packed], dim=0),
+        VarlenHandler(cu_seqlens_q=cu_seqlens, cu_seqlens_k=cu_seqlens,
+                      max_seqlen_q=max(seqlens), max_seqlen_k=max(seqlens)),
+        torch.cat(time_tokens, dim=0),
+        use_gradient_checkpointing=use_gradient_checkpointing,
+        use_gradient_checkpointing_offload=use_gradient_checkpointing_offload
+    )
+    preds = []
+    for start, pk in zip(cu, packed):
+        nv, na = pk["video_token_num"], pk["audio_feat_len"]
+        vt, vh, vw = pk["video_shape"]
+        video = rearrange(output[start : start + nv, : pk["video_channel"]], "(t h w) c -> c t h w", t=vt, h=vh, w=vw).unsqueeze(0)
+        audio = output[start + nv : start + nv + na, : pk["audio_channel"]].unsqueeze(0)
+        preds.append((video.float(), audio.float()))
+    return tuple(preds)
 
 
 class Magi2Unit_RefinerPreparer(PipelineUnit):

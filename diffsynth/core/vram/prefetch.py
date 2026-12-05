@@ -6,7 +6,7 @@ on one stream, so the compute device idles during each copy.
 
 This module overlaps the two: while the device computes one module, the
 weights of upcoming modules are copied in on a dedicated copy stream. When a
-module's forward begins, it waits only for its own copy to finish (a CUDA
+module's forward begins, it waits only for its own copy to finish (a device
 event) and then computes on the prefetched weights.
 
 The prefetch order is learned from execution: the first forward pass records
@@ -26,8 +26,18 @@ and DIFFSYNTH_PREFETCH_MIN_BYTES (skip modules smaller than this).
 """
 import itertools
 import os
+import warnings
 
 import torch
+
+_STREAM_APIS = ("Stream", "current_stream", "stream", "mem_get_info", "memory_reserved", "memory_allocated")
+
+
+def _stream_backend(device_type):
+    backend = getattr(torch, device_type, None)
+    if backend is not None and all(hasattr(backend, api) for api in _STREAM_APIS):
+        return backend
+    return None
 
 
 class PrefetchScheduler:
@@ -42,7 +52,7 @@ class PrefetchScheduler:
         if entry is None:
             return None
         replica, event = entry
-        torch.cuda.current_stream().wait_event(event)
+        getattr(torch, wrapper.computation_device_type).current_stream().wait_event(event)
         return replica
 
     def advance(self, wrapper, depth):
@@ -61,21 +71,17 @@ class PrefetchScheduler:
             return
         nbytes = wrapper._prefetch_nbytes()
         device = wrapper.computation_device
-        free_drv, _ = torch.cuda.mem_get_info(device)
-        cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+        backend = getattr(torch, wrapper.computation_device_type)
+        free_drv, _ = backend.mem_get_info(device)
+        cached = backend.memory_reserved(device) - backend.memory_allocated(device)
         if free_drv + cached < nbytes:
             return
         if self.copy_stream is None:
-            self.copy_stream = torch.cuda.Stream(device=device)
-        # Order copy-stream allocations after prior compute so the caching
-        # allocator can safely reuse blocks freed by released replicas.
-        self.copy_stream.wait_stream(torch.cuda.current_stream())
+            self.copy_stream = backend.Stream(device=device)
         try:
-            with torch.cuda.stream(self.copy_stream):
-                replica = wrapper.cast_to(wrapper.module, wrapper.computation_dtype, device, non_blocking=True)
-                event = torch.cuda.Event()
-                event.record(self.copy_stream)
-        except torch.cuda.OutOfMemoryError:
+            replica = wrapper.cast_to(wrapper.module, wrapper.computation_dtype, device, copy_stream=self.copy_stream)
+            event = self.copy_stream.record_event()
+        except torch.OutOfMemoryError:
             return
         self.pending[id(wrapper)] = (replica, event)
 
@@ -113,7 +119,10 @@ class PrefetchMixin:
         )
 
     def _prefetch_eligible(self):
-        if self.prefetch_depth <= 0 or self.state != 1 or self.computation_device_type != "cuda":
+        if self.prefetch_depth <= 0 or self.state != 1:
+            return False
+        if _stream_backend(self.computation_device_type) is None:
+            warnings.warn(f"Device '{self.computation_device_type}' does not support prefetch.")
             return False
         if self.disk_offload and self.onload_device == "disk":
             return False
