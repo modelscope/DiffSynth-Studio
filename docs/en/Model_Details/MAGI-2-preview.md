@@ -71,6 +71,7 @@ The input parameters for `Magi2Pipeline` inference include:
 * `audio_cfg_scale`: Classifier-free guidance (CFG) scale for audio, defaults to 7.0.
 * `height`: Video height of the preview stage, defaults to 512. Values not divisible by 16 are rounded up to a multiple of 16.
 * `width`: Video width of the preview stage, defaults to 896. Values not divisible by 16 are rounded up to a multiple of 16.
+* `seconds`: Clip duration in seconds, defaults to 10.0. Only 10s is supported by the model; other values do not produce valid results.
 * `seed`: Random seed, defaults to `None`, i.e., fully random.
 * `rand_device`: Device for generating random noise, defaults to `"cpu"`.
 * `num_inference_steps`: Number of denoising steps in the preview stage, defaults to 100.
@@ -78,8 +79,8 @@ The input parameters for `Magi2Pipeline` inference include:
 * `use_gradient_checkpointing`: Whether to enable gradient checkpointing, defaults to `False`.
 * `use_gradient_checkpointing_offload`: Whether to offload gradient checkpointing to CPU memory, defaults to `False`.
 * `progress_bar_cmd`: Progress bar, defaults to `tqdm.tqdm`. Set to `lambda x: x` to disable the progress bar.
-* `reference_images`: Ordered list of reference images (paths or PIL images) for image-to-audio-video generation. The i-th image (0-based) binds to `<Figure i+1>`; the first is the first-frame reference. Images are encoded as reference tokens and do not replace the first-frame latent; defaults to `None`, i.e., text-to-audio-video.
-* `use_ref_for_uncond`: Whether to keep the reference image in the negative CFG branch, defaults to `True`.
+* `reference_images`: Ordered list of reference images (`list[PIL.Image]`) for image-to-audio-video generation. The i-th image (0-based) binds to `<Figure i+1>`; the first is the first-frame reference. Images are encoded as reference tokens and do not replace the first-frame latent; defaults to `None`, i.e., text-to-audio-video.
+* `use_ref_for_uncond`: Whether to keep the reference image in the negative CFG branch, defaults to `False`.
 * `use_refiner`: Whether to enable the two-stage refiner that refines the preview result to high resolution, defaults to `False`. The refiner weights must be loaded additionally when enabled.
 * `refiner_height`: Video height of the refiner stage, defaults to 1088.
 * `refiner_width`: Video width of the refiner stage, defaults to 1920.

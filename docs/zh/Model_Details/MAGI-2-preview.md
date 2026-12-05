@@ -71,6 +71,7 @@ sf.write("audio_MAGI-2-preview-T2AV.wav", audio.T.numpy(), 44100)
 * `audio_cfg_scale`: 音频的分类器自由引导（CFG）比例，默认值为 7.0。
 * `height`: preview 阶段的视频高度，默认值为 512，非 16 的倍数时自动向上取整到 16 的倍数。
 * `width`: preview 阶段的视频宽度，默认值为 896，非 16 的倍数时自动向上取整到 16 的倍数。
+* `seconds`: 视频时长（秒），默认值为 10.0。模型仅支持 10s，其他取值无法得到正常结果。
 * `seed`: 随机种子，默认为 `None`，即完全随机。
 * `rand_device`: 生成随机噪声的计算设备，默认为 `"cpu"`。
 * `num_inference_steps`: preview 阶段的去噪步数，默认值为 100。
@@ -78,8 +79,8 @@ sf.write("audio_MAGI-2-preview-T2AV.wav", audio.T.numpy(), 44100)
 * `use_gradient_checkpointing`: 是否启用 gradient checkpointing，默认为 `False`。
 * `use_gradient_checkpointing_offload`: 是否将 gradient checkpointing 卸载到内存中，默认为 `False`。
 * `progress_bar_cmd`: 进度条，默认为 `tqdm.tqdm`，可通过设置为 `lambda x: x` 来屏蔽进度条。
-* `reference_images`: 图生音视频的参考图像有序列表（路径或 PIL 图像）。第 i 张（0-based）绑定 `<Figure i+1>`，第一张为首帧参考。参考图被编码为参考 token，不替换首帧 latent；默认为 `None`，即文生音视频。
-* `use_ref_for_uncond`: CFG 负向分支是否保留参考图，默认为 `True`。
+* `reference_images`: 图生音视频的参考图像有序列表（`list[PIL.Image]`）。第 i 张（0-based）绑定 `<Figure i+1>`，第一张为首帧参考。参考图被编码为参考 token，不替换首帧 latent；默认为 `None`，即文生音视频。
+* `use_ref_for_uncond`: CFG 负向分支是否保留参考图，默认为 `False`。
 * `use_refiner`: 是否启用两阶段 refiner，将 preview 结果精修到高分辨率，默认为 `False`。启用时需额外加载 refiner 权重。
 * `refiner_height`: refiner 阶段的视频高度，默认值为 1088。
 * `refiner_width`: refiner 阶段的视频宽度，默认值为 1920。

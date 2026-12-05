@@ -34,6 +34,14 @@ Attention mechanism implementation method. Can be set to `customized_fa_kernel`,
 
 Buffer size in disk mapping. Default is 1B (1000000000). Larger values occupy more memory but result in faster speeds.
 
+## `DIFFSYNTH_PREFETCH_DEPTH`
+
+Depth of asynchronous weight prefetch (how many modules to prefetch ahead) in CPU-offload inference. Default is `1`; set `0` to disable. When enabled, while a streaming module (a layer not resident in GPU memory) is computing, the weights of upcoming modules are copied to the GPU on a dedicated CUDA stream, hiding part of the copy time. Must be chosen together with `DIFFSYNTH_PREFETCH_MIN_BYTES`: measured on MAGI-2-preview single-card CPU offload, `2` with a 64 MiB threshold gives ~11% speedup (best combination); `1` with a 256 MiB threshold gives ~7%; `3` or more may OOM because in-flight replicas plus activations exceed the reserved memory headroom, and is not recommended. Only effective for models using the `layer_fast` Fast wrappers with weights resident in pinned CPU memory.
+
+## `DIFFSYNTH_PREFETCH_MIN_BYTES`
+
+Minimum own-weight byte size for a module to participate in asynchronous prefetch. Default is `67108864` (64 MiB). Only streaming modules at least this large are prefetched. This value interacts with the prefetch depth: at depth `1`, lowering the threshold (32/16 MiB) lets small modules into the prefetch chain and delays the copies of large modules, degrading the speedup; at depth `2`, combining with 64 MiB compensates for that delay and achieves the best speedup. Recommended combination: `DIFFSYNTH_PREFETCH_DEPTH=2` + `DIFFSYNTH_PREFETCH_MIN_BYTES=67108864`.
+
 ## `DIFFSYNTH_DOWNLOAD_SOURCE`
 
 Remote model download source. Can be set to `modelscope` or `huggingface` to control the source of model downloads. Default value is `modelscope`.
