@@ -63,9 +63,6 @@ class AutoTorchModule(torch.nn.Module):
         return r
 
     def check_free_vram(self):
-        if self.computation_device_type == "cpu":
-            # Host RAM is not VRAM; no device-memory cap applies.
-            return True
         if self.computation_device_type == "mps":
             allocated = torch.mps.current_allocated_memory()
             recommended_max = torch.mps.recommended_max_memory()
