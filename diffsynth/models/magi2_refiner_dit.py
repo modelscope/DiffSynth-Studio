@@ -20,6 +20,8 @@ from .magi2_kernels import (
 
 _TRITON_WINDOW_FAILED = False
 
+TOKEN_CHUNK_SIZE = 65536
+
 
 class MLPActivationType(Enum):
     SWIGLU7 = "swiglu7"
@@ -44,15 +46,13 @@ def _swiglu7_chunk(x, alpha, limit, out):
 
 def swiglu7(x, alpha: float = 1.702, limit: float = 7.0, out_dtype: Optional[torch.dtype] = None):
     out_dtype = x.dtype if out_dtype is None else out_dtype
-    # Token-chunked in-place implementation. Compared to the original pure swiglu7,
-    # the activation window drops from 26.75 to 15.69 GiB (measured at 512x896 preview)
-    # with essentially unchanged speed; results are bit-identical (elementwise ops,
-    # no cross-token reduction).
+    # Token-chunked in-place: pure out-of-place chain coexists ~5 fp32 temporaries
+    # (~105 GiB at 1080p) and OOMs on 96 GiB; chunking caps the working set.
     out = torch.empty(x.shape[:-1] + (x.shape[-1] // 2,), dtype=out_dtype, device=x.device)
-    for i in range(0, x.shape[0], 8192):
-        xc = x[i : i + 8192]
+    for i in range(0, x.shape[0], TOKEN_CHUNK_SIZE):
+        xc = x[i : i + TOKEN_CHUNK_SIZE]
         xc = xc.to(torch.float32) if xc.dtype != torch.float32 else xc.clone()
-        _swiglu7_chunk(xc, alpha, limit, out[i : i + 8192])
+        _swiglu7_chunk(xc, alpha, limit, out[i : i + TOKEN_CHUNK_SIZE])
     return out
 
 
@@ -580,9 +580,21 @@ class MLP(torch.nn.Module):
         self.activation_func = create_activation_func(config.activation_type)
 
     def forward(self, x: torch.Tensor, modality_dispatcher: ModalityDispatcher) -> torch.Tensor:
+        n = x.shape[0]
+        k = (n + TOKEN_CHUNK_SIZE - 1) // TOKEN_CHUNK_SIZE
+        stride = (n + k - 1) // k
+        mm = modality_dispatcher.modality_mapping
+        outs = []
+        for s in range(0, n, stride):
+            md = ModalityDispatcher(mm[s:s + stride], modality_dispatcher.num_modalities)
+            outs.append(self._forward_full(x[s:s + stride], md))
+        return torch.cat(outs, 0)
+
+    def _forward_full(self, x: torch.Tensor, modality_dispatcher: ModalityDispatcher) -> torch.Tensor:
         x = self.pre_norm(x, modality_dispatcher=modality_dispatcher).to(torch.bfloat16)
-        x = self.up_gate_proj(x, modality_dispatcher=modality_dispatcher).to(torch.float32)
-        x = self.activation_func(x).to(torch.bfloat16)
+        x = self.up_gate_proj(x, modality_dispatcher=modality_dispatcher)
+        x = x.to(torch.float32)
+        x = self.activation_func(x, out_dtype=torch.bfloat16)
         x = self.down_proj(x, modality_dispatcher=modality_dispatcher).to(torch.float32)
         return x
 
@@ -685,10 +697,12 @@ class TransformerLayer(torch.nn.Module):
         if self.post_norm:
             attn_out = self.attn_post_norm(attn_out, modality_dispatcher=modality_dispatcher)
         hidden_states = hidden_states + attn_out
+        del attn_out
         mlp_out = self.mlp(hidden_states, modality_dispatcher)
         if self.post_norm:
             mlp_out = self.mlp_post_norm(mlp_out, modality_dispatcher=modality_dispatcher)
         hidden_states = hidden_states + mlp_out
+        del mlp_out
         return hidden_states
 
 
