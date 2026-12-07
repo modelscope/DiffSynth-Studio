@@ -110,6 +110,16 @@ class DiskMap:
             param = _pin_exact(param)
         return param
 
+    def materialize(self):
+        if not all(hasattr(file, "materialize") for file in self.files):
+            return {name: self[name] for name in self}
+        tensors = {}
+        for file in self.files:
+            tensors.update(file.materialize(dtype=self.torch_dtype, device=self.device, pin_memory=self.pin_memory))
+        if self.rename_dict is not None:
+            return {name: tensors[source] for name, source in self.rename_dict.items()}
+        return {name: tensors[name] for name in self.name_map}
+
     def fetch_rename_dict(self, state_dict_converter):
         if state_dict_converter is None:
             return None

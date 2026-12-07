@@ -15,6 +15,8 @@ _HAS_PREAD = hasattr(os, "pread")
 _MIN_CHUNK_BYTES = 8 << 20
 _MAX_READ_THREADS = max(1, int(os.environ.get("DIFFSYNTH_SAFETENSORS_IO_THREADS", "8")))
 _MAX_STAGING_BYTES = int(os.environ.get("DIFFSYNTH_SAFETENSORS_IO_MAX_STAGING", str(512 << 20)))
+_MATERIALIZE_CHUNK_BYTES = int(os.environ.get("DIFFSYNTH_SAFETENSORS_IO_CHUNK", str(512 << 20)))
+_MATERIALIZE_SEGMENT_BYTES = int(os.environ.get("DIFFSYNTH_SAFETENSORS_IO_SEGMENT", str(1 << 30)))
 
 _DTYPE_TAG_TO_TORCH_ATTR = {
     "BOOL": "bool",
@@ -236,12 +238,16 @@ class SafetensorsFile:
         target_device = self.device if device is None else torch.device(device)
         if info.nbytes == 0:
             return torch.empty(info.shape, dtype=target_dtype, device=target_device)
+        if target_device.type == "cpu" and target_dtype == source_dtype:
+            tensor = torch.empty(info.shape, dtype=source_dtype)
+            self._read_into(tensor.reshape(-1).view(torch.uint8), self.data_offset + info.start)
+            return tensor
         buffer = _staging_buffer(info.nbytes)
         self._read_into(buffer, self.data_offset + info.start)
         source = buffer.view(source_dtype).reshape(info.shape)
         if target_device.type == "cpu":
             # The staging buffer is reused by the next read, so return a copy.
-            return source.to(target_dtype) if target_dtype != source_dtype else source.clone()
+            return source.to(target_dtype)
         # Pageable host-to-device copies are synchronous, so the buffer can be reused.
         return source.to(dtype=target_dtype, device=target_device)
 
@@ -259,6 +265,45 @@ class SafetensorsFile:
             self._read_into(buffer, self.data_offset + info.start + start * row_nbytes)
             tensor = buffer.view(info.torch_dtype).view(out_shape)
         return tensor if self.device.type == "cpu" else tensor.to(self.device)
+
+    def materialize(self, dtype=None, device=None, pin_memory=False):
+        device = self.device if device is None else torch.device(device)
+        pin_memory = pin_memory and torch.cuda.is_available()
+        segments, run, run_bytes = [], None, 0
+        for info in sorted(self.entries.values(), key=lambda entry: entry.start):
+            if run is not None and info.dtype_tag == run[-1].dtype_tag and info.start == run[-1].end \
+                    and run_bytes + info.nbytes <= _MATERIALIZE_SEGMENT_BYTES:
+                run.append(info)
+                run_bytes += info.nbytes
+                continue
+            run = [info]
+            run_bytes = info.nbytes
+            segments.append(run)
+        result, buffer = {}, None
+        for segment in segments:
+            source_dtype = segment[0].torch_dtype
+            target_dtype = source_dtype if dtype is None else dtype
+            segment_bytes = segment[-1].end - segment[0].start
+            slab = torch.empty(segment_bytes // source_dtype.itemsize, dtype=target_dtype, pin_memory=pin_memory)
+            base = self.data_offset + segment[0].start
+            if target_dtype == source_dtype:
+                self._read_into(slab.view(torch.uint8).reshape(-1), base)
+            else:
+                for pos in range(0, segment_bytes, _MATERIALIZE_CHUNK_BYTES):
+                    size = min(_MATERIALIZE_CHUNK_BYTES, segment_bytes - pos)
+                    if buffer is None or buffer.numel() < size:
+                        buffer = torch.empty(size, dtype=torch.uint8)
+                    chunk = buffer[:size]
+                    self._read_into(chunk, base + pos)
+                    slab[pos // source_dtype.itemsize:(pos + size) // source_dtype.itemsize].copy_(
+                        chunk.view(source_dtype))
+            if device.type != "cpu":
+                slab = slab.to(device)
+            for info in segment:
+                offset = (info.start - segment[0].start) // source_dtype.itemsize
+                count = info.nbytes // source_dtype.itemsize
+                result[info.name] = slab[offset:offset + count].view(info.shape)
+        return result
 
     def close(self):
         if self._stream is not None:
