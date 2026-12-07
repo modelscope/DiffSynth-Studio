@@ -142,6 +142,8 @@ In more extreme cases, when memory is also insufficient to store the entire mode
 
 Disk Offload is a very special VRAM management solution that only supports `.safetensors` format files, not `.bin`, `.pth`, `.ckpt`, or other binary files, and does not support [state dict converter](../Developer_Guide/Integrating_Your_Model.md#step-2-model-file-format-conversion) with Tensor reshape.
 
+Each Layer is read from the checkpoint right before it is computed and released right after. Tensors are read with `pread` instead of being memory-mapped, so opening a checkpoint reserves no virtual memory, and there is no library-side cache: host RAM is released as soon as a Layer finishes, and stays close to the size of the Layer being computed. Reading a large tensor takes advantage of multiple threads, so throughput matches a memory-mapped implementation.
+
 ```python
 from diffsynth.pipelines.qwen_image import QwenImagePipeline, ModelConfig
 import torch

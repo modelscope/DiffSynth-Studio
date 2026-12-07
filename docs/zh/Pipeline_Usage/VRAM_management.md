@@ -142,6 +142,8 @@ image.save("image.jpg")
 
 Disk Offload 是极为特殊的显存管理方案，只支持 `.safetensors` 格式文件，不支持 `.bin`、`.pth`、`.ckpt` 等二进制文件，不支持带 Tensor reshape 的 [state dict converter](../Developer_Guide/Integrating_Your_Model.md#step-2-模型文件格式转换)。
 
+每个 Layer 仅在计算前从权重文件中读取，计算结束后立即释放。Tensor 通过 `pread` 读取而不是建立内存映射，因此打开权重文件不会占用虚拟地址空间，也不存在库内部的缓存：Layer 计算结束后内存立即归还，实际占用接近当前正在计算的 Layer 大小。大 Tensor 会使用多线程读取，吞吐与内存映射方案相当。
+
 ```python
 from diffsynth.pipelines.qwen_image import QwenImagePipeline, ModelConfig
 import torch

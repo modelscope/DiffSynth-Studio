@@ -32,7 +32,7 @@ DIFFSYNTH_MODEL_BASE_PATH="./path_to_my_models" python xxx.py
 
 ## `DIFFSYNTH_DISK_MAP_BUFFER_SIZE`
 
-硬盘直连中的 Buffer 大小，默认是 1B（1000000000），数值越大，占用内存越大，速度越快。
+已废弃，仅为兼容性保留。`DiskMap` 不再缓存 Tensor，因此不存在需要刷新的缓存，这一环境变量不再影响内存占用或读取速度。它的含义是旧实现中累计读取的元素数阈值，默认是 1B（1000000000）。
 
 ## `DIFFSYNTH_PREFETCH_DEPTH`
 

@@ -32,7 +32,7 @@ Attention mechanism implementation method. Can be set to `customized_fa_kernel`,
 
 ## `DIFFSYNTH_DISK_MAP_BUFFER_SIZE`
 
-Buffer size in disk mapping. Default is 1B (1000000000). Larger values occupy more memory but result in faster speeds.
+Deprecated, kept only for backward compatibility. `DiskMap` no longer caches tensors, so there is nothing to flush and this variable no longer affects memory usage or speed. It is the accumulated number of elements after which the old implementation refreshed its file handles. Default is 1B (1000000000).
 
 ## `DIFFSYNTH_PREFETCH_DEPTH`
 
