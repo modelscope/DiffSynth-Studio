@@ -42,12 +42,6 @@ class CausalConv3d(nn.Conv3d):
         self.padding = (0, 0, 0)
 
     def forward(self, x, cache_x=None):
-        if (getattr(self, '_single_image_conv2d', False) and cache_x is None
-                and x.shape[2] == 1 and self.stride[0] == self.dilation[0] == 1
-                and self._padding[4] == self.kernel_size[0] - 1):
-            return F.conv2d(x[:, :, 0], self.weight[:, :, -1], self.bias,
-                            self.stride[1:], (self._padding[2], self._padding[0]),
-                            self.dilation[1:], self.groups).unsqueeze(2)
         padding = list(self._padding)
         if cache_x is not None and self._padding[4] > 0:
             cache_x = cache_x.to(x.device)

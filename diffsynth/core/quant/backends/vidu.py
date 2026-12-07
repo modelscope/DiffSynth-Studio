@@ -12,12 +12,13 @@ class ViduInt8Linear(nn.Linear):
     """Groupwise W8A8: INT8 weights + FP32 [N,K/G] scales, dynamic G64 activation quant."""
 
     def __init__(self, in_features, out_features, *, group_size=64, bias=False, dtype=None):
-        super().__init__(in_features, out_features, bias=bias, dtype=dtype)
         if in_features % group_size:
             raise ValueError("INT8 in_features must divide into whole groups")
+        with torch.device("meta"):
+            super().__init__(in_features, out_features, bias=bias, dtype=dtype)
         del self.weight
-        self.register_buffer("weight", torch.empty(out_features, in_features, dtype=torch.int8))
-        self.register_buffer("weight_scale", torch.empty(out_features, in_features // group_size, dtype=torch.float32))
+        self.register_buffer("weight", torch.empty(out_features, in_features, dtype=torch.int8, device="meta"))
+        self.register_buffer("weight_scale", torch.empty(out_features, in_features // group_size, dtype=torch.float32, device="meta"))
         self.group_size = group_size
         self._weight_scale_master = None
 
@@ -44,13 +45,14 @@ class ViduW4A8Linear(nn.Linear):
     """Sign-magnitude W4 (K128 planar nibbles) + G16 uint8 scales + channel scale + inv_smooth, rowwise A8."""
 
     def __init__(self, in_features, out_features, *, bias=False, dtype=None):
-        super().__init__(in_features, out_features, bias=bias, dtype=dtype)
+        with torch.device("meta"):
+            super().__init__(in_features, out_features, bias=bias, dtype=dtype)
         del self.weight
         padded = (in_features + 127) // 128 * 128
-        self.register_buffer("weight", torch.empty(out_features, padded // 2, dtype=torch.uint8))
-        self.register_buffer("group_scale", torch.empty(out_features, padded // 16, dtype=torch.uint8))
-        self.register_buffer("channel_scale", torch.empty(out_features, dtype=torch.float32))
-        self.register_buffer("inv_smooth", torch.empty(padded, dtype=torch.float32))
+        self.register_buffer("weight", torch.empty(out_features, padded // 2, dtype=torch.uint8, device="meta"))
+        self.register_buffer("group_scale", torch.empty(out_features, padded // 16, dtype=torch.uint8, device="meta"))
+        self.register_buffer("channel_scale", torch.empty(out_features, dtype=torch.float32, device="meta"))
+        self.register_buffer("inv_smooth", torch.empty(padded, dtype=torch.float32, device="meta"))
         self._fp32_masters = None
         self.tp_axis = None
 

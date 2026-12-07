@@ -480,21 +480,6 @@ class FlowMatchScheduler():
         return sigmas, timesteps
 
     @staticmethod
-    def set_timesteps_magi2(num_inference_steps=100, denoising_strength=1.0, shift=7.0):
-        num_train_timesteps = 1000
-        alphas = np.linspace(1, 1 / num_train_timesteps, num_train_timesteps)[::-1].copy()
-        train_sigmas = torch.from_numpy(1.0 - alphas).to(dtype=torch.float32)
-        sigma_min = train_sigmas[-1].item()
-        sigma_max = train_sigmas[0].item()
-        sigma_start = sigma_min + (sigma_max - sigma_min) * denoising_strength
-        sigmas = np.linspace(sigma_start, sigma_min, num_inference_steps + 1)[:-1]
-        sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)
-        # Timesteps are truncated to int from the float64 sigmas, before the float32 cast.
-        timesteps = torch.from_numpy(sigmas * num_train_timesteps).to(dtype=torch.int64)
-        sigmas = torch.from_numpy(sigmas.astype(np.float32))
-        return sigmas, timesteps
-
-    @staticmethod
     def set_timesteps_yue2(num_inference_steps=100, denoising_strength=1.0):
         # YuE2's NAR flow matching uses sigmoid-shifted time with timestep_shift=1,
         # so the shifted time equals sigma directly; a linear sigma schedule matches
