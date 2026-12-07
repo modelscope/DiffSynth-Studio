@@ -1459,6 +1459,15 @@ hidream_o1_image_series = [
     },
 ]
 
+hiuni_series = [
+    {
+        # Example: ModelConfig(model_id="ernie-research/HiUni", origin_file_pattern="model-*.safetensors")
+        "model_hash": "ffe610d4ae8f8a45f2a5a79cb7fb24ac",
+        "model_name": "hiuni_dit",
+        "model_class": "diffsynth.models.hiuni_dit.HiUniModel",
+    },
+]
+
 ideogram4_series = [
     {
         # Example: ModelConfig(model_id="ideogram-ai/ideogram-4-fp8", origin_file_pattern="transformer/diffusion_pytorch_model.safetensors")
@@ -1690,6 +1699,14 @@ minimax_h3_series = [
         "model_class": "diffsynth.models.minimax_h3_controlnet.MiniMaxH3ControlNet",
         "extra_kwargs": {'control_layers': (0, 10, 20, 30, 40), 'control_in_dim': 49, 'control_apply_audio': False, 'hidden_size': 5376, 'num_attention_heads': 56, 'attention_head_dim': 128, 'ffn_hidden_size': 14336, 'time_embed_dim': 2688, 'adaln_out_features': 96768, 'patch_size': (1, 2, 2), 'norm_eps': 1e-05, 'qk_norm_eps': 1e-05},
         "state_dict_converter": "diffsynth.utils.state_dict_converters.minimax_h3_controlnet.MiniMaxH3ControlNetStateDictConverter"
+    },
+    {
+        # Diffutoon-2 ControlNet modules (line-art / color). Example:
+        # ModelConfig(model_id="DiffSynth-Studio/Diffutoon-2", origin_file_pattern="line-art_module.safetensors")
+        "model_hash": "7ce9cb814682481d6281db7c7d0983bc",
+        "model_name": "minimax_h3_controlnet",
+        "model_class": "diffsynth.models.minimax_h3_controlnet.MiniMaxH3ControlNet",
+        "extra_kwargs": {'control_layers': (0, 5, 10, 15, 20, 25, 30, 35, 40), 'control_in_dim': 49, 'control_apply_audio': False, 'hidden_size': 5376, 'num_attention_heads': 56, 'attention_head_dim': 128, 'ffn_hidden_size': 14336, 'time_embed_dim': 2688, 'adaln_out_features': 96768, 'patch_size': (1, 2, 2), 'norm_eps': 1e-05, 'qk_norm_eps': 1e-05},
     },
     {
         # Example: ModelConfig(model_id="WarmBloodAban/Minimax-h3_Singularity", origin_file_pattern="Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors")
@@ -1982,6 +1999,33 @@ magi2_series = [
     },
 ]
 
+ming_image_series = [
+    {
+        # Example: ModelConfig(model_id="inclusionAI/Ming-Image-0.2-Design", origin_file_pattern="transformer/diffusion_pytorch_model*.safetensors")
+        "model_hash": "330a989419c237a20f28c83f2570f6d0",
+        "model_name": "ming_image_dit",
+        "model_class": "diffsynth.models.ming_image_dit.MingImageDiT",
+    },
+    {
+        # Example: ModelConfig(model_id="inclusionAI/Ming-Image-0.2-Design", origin_file_pattern="mllm/model*.safetensors")
+        "model_hash": "2a8501db09343e1af6decef6f0f017c8",
+        "model_name": "ming_image_text_encoder",
+        "model_class": "diffsynth.models.ming_image_text_encoder.MingImageTextEncoder",
+    },
+    {
+        # Example: ModelConfig(model_id="inclusionAI/Ming-Image-0.2-Design", origin_file_pattern="connector/model*.safetensors")
+        "model_hash": "45f44655737e6d8dea3b1fdd3c659b07",
+        "model_name": "ming_image_connector",
+        "model_class": "diffsynth.models.ming_image_connector.MingImageConnector",
+    },
+    {
+        # Example: ModelConfig(model_id="inclusionAI/Ming-Image-0.2-Design", origin_file_pattern="mlp/model.safetensors")
+        "model_hash": "5fb97956f34c70aab1359a33319cb3ac",
+        "model_name": "ming_image_condition_proj",
+        "model_class": "diffsynth.models.ming_image_condition_proj.MingImageConditionProj",
+    },
+]
+
 vidu_s3_series = [
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-mini/backbone/quantized/model-*.safetensors")
@@ -2091,5 +2135,5 @@ MODEL_CONFIGS = (
     stable_diffusion_xl_series + stable_diffusion_series + qwen_image_series + qwen_video_edit_series + wan_series + flux_series + flux2_series + ernie_image_series
     + z_image_series + ltx2_series + anima_series + mova_series + joyai_image_series + boogu_image_series + ace_step_series + hidream_o1_image_series
     + image_metrics_series + ideogram4_series + krea2_series + lingbot_video_series + minimax_h3_series + minimax_music3_series + sensenova_u1_series
-    + yue2_series + qwen_image_21_series + flux3_series + moss_image_series + fibo_series + minimax_h3_image_series + magi2_series + vidu_s3_series
+    + yue2_series + qwen_image_21_series + flux3_series + moss_image_series + fibo_series + minimax_h3_image_series + hiuni_series + ming_image_series + magi2_series + vidu_s3_series
 )

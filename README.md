@@ -41,13 +41,15 @@ See also:
 
 > Currently, the development personnel of this project are limited, with most of the work handled by [Artiprocher](https://github.com/Artiprocher) and [mi804](https://github.com/mi804). Therefore, the progress of new feature development will be relatively slow, and the speed of responding to and resolving issues is limited. We apologize for this and ask developers to understand.
 
-- **December 7, 2026** We integrated Vidu-S3, supporting audio-driven avatar animation and reference-image video editing with Mini bf16/INT8 and Pro MoE variants, two-stage backbone + refiner generation, and LightVAE streaming decoding. For details, please refer to the [documentation](/docs/en/Model_Details/Vidu-S3.md) and [example code](/examples/vidus3/).
-
 - **December 7, 2026** We integrated MAGI-2-preview, welcome a new member to the video model family! Support includes text-to-audio-video generation, image-to-audio-video generation, two-stage 1080p refinement, and low VRAM inference. For details, please refer to the [documentation](/docs/en/Model_Details/MAGI-2-preview.md) and [example code](/examples/magi2/).
+
+- **November 27, 2026** We now support [HiUni](https://modelscope.cn/models/ernie-research/HiUni), a small unified multimodal model from ERNIE Research. **One checkpoint** handles image understanding, text-to-image generation and instruction-based image editing; a lightweight pixel-space diffusion head generates images directly in pixels, without a VAE. We provide inference, low VRAM inference and training. See the [documentation](/docs/en/Model_Details/HiUni.md) and [example code](/examples/hiuni/).
+
+- **November 27, 2026** Ming-Image-0.2-Design open-sourced, welcome a new member to the image model family! Support includes text-to-image generation, image editing, low VRAM inference, parallel inference, and training capabilities. For details, please refer to the [documentation](/docs/en/Model_Details/Ming-Image.md) and [example code](/examples/ming_image/).
 
 - **November 23, 2026** **DiffSynth-Studio now supports unified multi-GPU parallel inference, covering most models within the framework.** Provided you have sufficient hardware resources, fully unleash the potential of your GPUs! Please refer to the [documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Pipeline_Usage/Parallel_Inference.html).
 
-- **November 23, 2026** The framework has added a KV-Cache compression module. Currently supported compression methods include [EntroPack](https://github.com/modelscope/entropack), SVD, and Cholesky-QR, among which EntroPack delivers the best performance. It can be used to reduce the VRAM required by the KV-Cache, and is applicable to Qwen-Image-2.1, Qwen-Image-2.1-Turbo, and Wan2.2-Animate-2-14B. For details, see the [documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Pipeline_Usage/KV_Cache_Compression.html).
+- **November 23, 2026** The framework has added a context compression module. Currently supported compression methods include [EntroPack](https://github.com/modelscope/entropack), SVD, and Cholesky-QR, among which EntroPack delivers the best performance. It can be used to reduce the VRAM required by the KV-Cache and other large context tensors, and is applicable to Qwen-Image-2.1, Qwen-Image-2.1-Turbo, and Wan2.2-Animate-2-14B. For details, see the [documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Pipeline_Usage/KV_Cache_Compression.html).
 
 - **November 23, 2026** We trained an image super-resolution model, DetailScale-SR, which integrates multiple model capabilities such as text rendering, transparent backgrounds, and detail intensity control. The model architecture adopts LoRA + [Diffusion Template](https://arxiv.org/abs/2604.24351). Now you can confidently feed blurry images into the model to render high-definition images with rich details.
 
@@ -249,7 +251,7 @@ See also:
 
 - **December 18, 2024** We propose ArtAug, a method to improve text-to-image models through synthesis-understanding interaction. We trained an ArtAug enhancement module for FLUX.1-dev in LoRA format. This model incorporates the aesthetic understanding of Qwen2-VL-72B into FLUX.1-dev, thereby improving the quality of generated images.
   - Paper: https://arxiv.org/abs/2412.12888
-  - Example: https://github.com/modelscope/DiffSynth-Studio/tree/main/examples/ArtAug
+  - Example: https://github.com/modelscope/DiffSynth-Studio/blob/main/docs/en/Training/Differential_LoRA.md
   - Model: [ModelScope](https://www.modelscope.cn/models/DiffSynth-Studio/ArtAug-lora-FLUX.1dev-v1), [HuggingFace](https://huggingface.co/ECNU-CILab/ArtAug-lora-FLUX.1dev-v1)
   - Demo: [ModelScope](https://modelscope.cn/aigc/imageGeneration?tab=advanced&versionId=7228&modelType=LoRA&sdVersion=FLUX_1&modelUrl=modelscope%3A%2F%2FDiffSynth-Studio%2FArtAug-lora-FLUX.1dev-v1%3Frevision%3Dv1.0), HuggingFace (coming soon)
 
@@ -349,6 +351,7 @@ Quick start: experience popular and the latest models:
 
 | Architecture | Model ID | Inference | Low VRAM Inference | Parallel Inference | Full Training | Validation After Full Training | LoRA Training | Validation After LoRA Training |
 |-|-|-|-|-|-|-|-|-|
+| Ming-Image | [inclusionAI/Ming-Image-0.2-Design](https://www.modelscope.cn/models/inclusionAI/Ming-Image-0.2-Design) | [code](/examples/ming_image/model_inference/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_inference_low_vram/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_inference_parallel/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_training/full/Ming-Image-0.2-Design.sh) | [code](/examples/ming_image/model_training/validate_full/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_training/lora/Ming-Image-0.2-Design.sh) | [code](/examples/ming_image/model_training/validate_lora/Ming-Image-0.2-Design.py) |
 | MiniMax-H3-Image | [MiniMax/MiniMax-H3-Image](https://www.modelscope.cn/models/MiniMax/MiniMax-H3-Image) | [code](/examples/minimax_h3_image/model_inference/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_inference_parallel/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_training/full/MiniMax-H3-Image.sh) | [code](/examples/minimax_h3_image/model_training/validate_full/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_training/lora/MiniMax-H3-Image.sh) | [code](/examples/minimax_h3_image/model_training/validate_lora/MiniMax-H3-Image.py) |
 | MiniMax-H3-Image (AdaLN-pruned) | [DiffSynth-Studio/MiniMax-H3-Image-EntroPack](https://www.modelscope.cn/models/DiffSynth-Studio/MiniMax-H3-Image-EntroPack) | [code](/examples/minimax_h3_image/model_inference/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_inference_parallel/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_training/full/MiniMax-H3-Image-Pruned.sh) | [code](/examples/minimax_h3_image/model_training/validate_full/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_training/lora/MiniMax-H3-Image-Pruned.sh) | [code](/examples/minimax_h3_image/model_training/validate_lora/MiniMax-H3-Image-Pruned.py) |
 | MiniMax-H3-Image (EntroPack) | [DiffSynth-Studio/MiniMax-H3-Image-EntroPack](https://www.modelscope.cn/models/DiffSynth-Studio/MiniMax-H3-Image-EntroPack) | [code](/examples/minimax_h3_image/model_inference/MiniMax-H3-Image-Pruned-EntroPack.py) | [code](/examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image-Pruned-EntroPack.py) | [code](/examples/minimax_h3_image/model_inference_parallel/MiniMax-H3-Image-Pruned-EntroPack.py) | - | - | [code](/examples/minimax_h3_image/model_training/lora/MiniMax-H3-Image-EntroPack.sh) | [code](/examples/minimax_h3_image/model_training/validate_lora/MiniMax-H3-Image-EntroPack.py) |
@@ -368,6 +371,8 @@ Quick start: experience popular and the latest models:
 Model overview:
 
 - Image generation
+    - HiUni: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/HiUni.html), [Example code](/examples/hiuni/)
+    - Ming-Image: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/Ming-Image.html), [Example code](/examples/ming_image/)
     - MiniMax-H3-Image: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/MiniMax-H3-Image.html), [Example code](/examples/minimax_h3_image/)
     - Fibo 2.0: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/Fibo.html), [Example code](/examples/fibo/)
     - MOSS-Image: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/MOSS-Image.html), [Example code](/examples/moss_image/)
@@ -388,7 +393,6 @@ Model overview:
     - Stable Diffusion XL: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/Stable-Diffusion-XL.html), [Example code](/examples/stable_diffusion_xl/)
     - Stable Diffusion: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/Stable-Diffusion.html), [Example code](/examples/stable_diffusion/)
 - Video generation
-    - Vidu-S3: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/Vidu-S3.html), [Example code](/examples/vidus3/)
     - MAGI-2-preview: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/MAGI-2-preview.html), [Example code](/examples/magi2/)
     - MiniMax-H3: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/MiniMax-H3.html), [Example code](/examples/minimax_h3/)
     - LingBot-Video: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/LingBot-Video.html), [Example code](/examples/lingbot_video/)
@@ -406,6 +410,18 @@ Model overview:
 ## Innovative Achievements
 
 We believe that a well-developed open-source code framework can lower the threshold for technical exploration. We have achieved many interesting technologies based on this codebase. Perhaps you also have many wild ideas, and with DiffSynth-Studio, you can quickly realize these ideas.
+
+<details>
+
+<summary>Diffutoon-2: High-Resolution Anime-Style Video Rendering V2.0</summary>
+
+> Fuse the capabilities of multiple models to render any video into a beautiful anime-style video.
+
+* Paper: [Diffutoon-2: Toon Shading with Video Diffusion Models](https://arxiv.org/abs/2611.30945)
+* Model: [ModelScope](https://modelscope.cn/models/DiffSynth-Studio/Diffutoon-2)
+* Example Code: [MiniMax-H3-Diffutoon-2](/examples/minimax_h3/model_inference/MiniMax-H3-Diffutoon-2.py)
+
+</details>
 
 <details>
 
@@ -583,7 +599,7 @@ We believe that a well-developed open-source code framework can lower the thresh
 
 > A single LoRA that significantly enhances detail and aesthetics.
 
-- Detailed Page: [./examples/ArtAug/](./examples/ArtAug/)
+- Detailed Page: [docs/en/Training/Differential_LoRA.md](./docs/en/Training/Differential_LoRA.md)
 - Paper: [ArtAug: Enhancing Text-to-Image Generation through Synthesis-Understanding Interaction](https://arxiv.org/abs/2412.12888)
 - Model: [ModelScope](https://www.modelscope.cn/models/DiffSynth-Studio/ArtAug-lora-FLUX.1dev-v1), [HuggingFace](https://huggingface.co/ECNU-CILab/ArtAug-lora-FLUX.1dev-v1)
 - Online Experience: [ModelScope AIGC Tab](https://www.modelscope.cn/aigc/imageGeneration?tab=advanced&versionId=7228&modelType=LoRA&sdVersion=FLUX_1&modelUrl=modelscope%3A%2F%2FDiffSynth-Studio%2FArtAug-lora-FLUX.1dev-v1%3Frevision%3Dv1.0)
@@ -673,6 +689,8 @@ https://github.com/Artiprocher/DiffSynth-Studio/assets/35051019/59fb2f7b-8de0-44
 | Architecture | Model ID | Inference | Low VRAM Inference | Parallel Inference | Full Training | Validation After Full Training | LoRA Training | Validation After LoRA Training |
 |-|-|-|-|-|-|-|-|-|
 | MAGI-2 | [sand-ai/MAGI-2-preview](https://www.modelscope.cn/models/sand-ai/MAGI-2-preview) | [code](/examples/magi2/model_inference/MAGI-2-preview.py) | [code](/examples/magi2/model_inference_low_vram/MAGI-2-preview.py) | - | - | - | - | - |
+| HiUni | [ernie-research/HiUni](https://modelscope.cn/models/ernie-research/HiUni) | [code](/examples/hiuni/model_inference/HiUni.py) | [code](/examples/hiuni/model_inference_low_vram/HiUni.py) | - | [code](/examples/hiuni/model_training/full/HiUni.sh) | [code](/examples/hiuni/model_training/validate_full/HiUni.py) | [code](/examples/hiuni/model_training/lora/HiUni.sh) | [code](/examples/hiuni/model_training/validate_lora/HiUni.py) |
+| Ming-Image | [inclusionAI/Ming-Image-0.2-Design](https://www.modelscope.cn/models/inclusionAI/Ming-Image-0.2-Design) | [code](/examples/ming_image/model_inference/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_inference_low_vram/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_inference_parallel/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_training/full/Ming-Image-0.2-Design.sh) | [code](/examples/ming_image/model_training/validate_full/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_training/lora/Ming-Image-0.2-Design.sh) | [code](/examples/ming_image/model_training/validate_lora/Ming-Image-0.2-Design.py) |
 | MiniMax-H3-Image | [MiniMax/MiniMax-H3-Image](https://www.modelscope.cn/models/MiniMax/MiniMax-H3-Image) | [code](/examples/minimax_h3_image/model_inference/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_inference_parallel/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_training/full/MiniMax-H3-Image.sh) | [code](/examples/minimax_h3_image/model_training/validate_full/MiniMax-H3-Image.py) | [code](/examples/minimax_h3_image/model_training/lora/MiniMax-H3-Image.sh) | [code](/examples/minimax_h3_image/model_training/validate_lora/MiniMax-H3-Image.py) |
 | MiniMax-H3-Image | [DiffSynth-Studio/MiniMax-H3-Image-EntroPack (AdaLN-pruned)](https://www.modelscope.cn/models/DiffSynth-Studio/MiniMax-H3-Image-EntroPack) | [code](/examples/minimax_h3_image/model_inference/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_inference_parallel/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_training/full/MiniMax-H3-Image-Pruned.sh) | [code](/examples/minimax_h3_image/model_training/validate_full/MiniMax-H3-Image-Pruned.py) | [code](/examples/minimax_h3_image/model_training/lora/MiniMax-H3-Image-Pruned.sh) | [code](/examples/minimax_h3_image/model_training/validate_lora/MiniMax-H3-Image-Pruned.py) |
 | MiniMax-H3-Image | [DiffSynth-Studio/MiniMax-H3-Image-EntroPack (EntroPack)](https://www.modelscope.cn/models/DiffSynth-Studio/MiniMax-H3-Image-EntroPack) | [code](/examples/minimax_h3_image/model_inference/MiniMax-H3-Image-Pruned-EntroPack.py) | [code](/examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image-Pruned-EntroPack.py) | [code](/examples/minimax_h3_image/model_inference_parallel/MiniMax-H3-Image-Pruned-EntroPack.py) | - | - | [code](/examples/minimax_h3_image/model_training/lora/MiniMax-H3-Image-EntroPack.sh) | [code](/examples/minimax_h3_image/model_training/validate_lora/MiniMax-H3-Image-EntroPack.py) |
@@ -721,6 +739,7 @@ https://github.com/Artiprocher/DiffSynth-Studio/assets/35051019/59fb2f7b-8de0-44
 | MiniMax-H3 | [lightx2v/Minimax-h3-Turbo: FL2VA 4steps](https://www.modelscope.cn/models/lightx2v/Minimax-h3-Turbo) | [code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/minimax_h3/model_inference/MiniMax-H3-FL2VA-Turbo.py) | [code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/minimax_h3/model_inference_low_vram/MiniMax-H3-FL2VA-Turbo.py) | - | - | - | - | - |
 | MiniMax-H3 | [DiffSynth-Studio/MiniMax-H3-Text-Embeddings](https://www.modelscope.cn/models/DiffSynth-Studio/MiniMax-H3-Text-Embeddings) | [code](/examples/minimax_h3/model_inference/MiniMax-H3-Text-Embeddings.py) | [code](/examples/minimax_h3/model_inference_low_vram/MiniMax-H3-Text-Embeddings.py) | - | [code](/examples/minimax_h3/model_training/full/MiniMax-H3-Text-Embeddings.sh) | [code](/examples/minimax_h3/model_training/validate_full/MiniMax-H3-Text-Embeddings.py) | - | - |
 | MiniMax-H3 | [PAI/MiniMax-H3-Fun-Controlnet-Union](https://www.modelscope.cn/models/PAI/MiniMax-H3-Fun-Controlnet-Union) | [code](/examples/minimax_h3/model_inference/MiniMax-H3-Fun-Controlnet-Union.py) | [code](/examples/minimax_h3/model_inference_low_vram/MiniMax-H3-Fun-Controlnet-Union.py) | - | [code](/examples/minimax_h3/model_training/full/MiniMax-H3-Fun-Controlnet-Union.sh) | [code](/examples/minimax_h3/model_training/validate_full/MiniMax-H3-Fun-Controlnet-Union.py) | [code](/examples/minimax_h3/model_training/lora/MiniMax-H3-Fun-Controlnet-Union.sh) | [code](/examples/minimax_h3/model_training/validate_lora/MiniMax-H3-Fun-Controlnet-Union.py) |
+| MiniMax-H3 | [DiffSynth-Studio/Diffutoon-2](https://www.modelscope.cn/models/DiffSynth-Studio/Diffutoon-2) | [code](/examples/minimax_h3/model_inference/MiniMax-H3-Diffutoon-2.py) | [code](/examples/minimax_h3/model_inference_low_vram/MiniMax-H3-Diffutoon-2.py) | - | [code](/examples/minimax_h3/model_training/full/MiniMax-H3-Diffutoon-2.sh) | [code](/examples/minimax_h3/model_training/validate_full/MiniMax-H3-Diffutoon-2.py) | [code](/examples/minimax_h3/model_training/lora/MiniMax-H3-Diffutoon-2.sh) | [code](/examples/minimax_h3/model_training/validate_lora/MiniMax-H3-Diffutoon-2.py) |
 | MiniMax-H3 | [OpenVDN/vdn-minimax-h3: VDN-H3 50 steps](https://www.modelscope.cn/models/OpenVDN/vdn-minimax-h3) | [code](/examples/minimax_h3/model_inference/MiniMax-H3-VDN-FL2VA.py) | [code](/examples/minimax_h3/model_inference_low_vram/MiniMax-H3-VDN-FL2VA.py) | - | - | - | - | - |
 | MiniMax-H3 | [OpenVDN/vdn-minimax-h3: VDN-H3 8 steps](https://www.modelscope.cn/models/OpenVDN/vdn-minimax-h3) | [code](/examples/minimax_h3/model_inference/MiniMax-H3-VDN-Turbo-FL2VA.py) | [code](/examples/minimax_h3/model_inference_low_vram/MiniMax-H3-VDN-Turbo-FL2VA.py) | - | - | - | - | - |
 | MiniMax-H3 | [OpenVDN/vdn-minimax-h3: VDN-H3 FP8](https://www.modelscope.cn/models/OpenVDN/vdn-minimax-h3) | [code](/examples/minimax_h3/model_inference/MiniMax-H3-VDN-FP8-FL2VA.py) | - | - | - | - | - | - |
