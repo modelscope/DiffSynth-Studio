@@ -424,8 +424,7 @@ class DiffusionTrainingModule(torch.nn.Module):
 
 
     def split_pipeline_units(
-        self,
-        task, pipe,
+        self, task, pipe,
         trainable_models=None, lora_base_model=None,
         # TODO: set `remove_unnecessary_params` to `True` by default
         remove_unnecessary_params=False,
