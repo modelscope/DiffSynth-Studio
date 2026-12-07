@@ -1,5 +1,3 @@
-import torch
-
 flux_general_vram_config = {
     "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",
     "torch.nn.Embedding": "diffsynth.core.vram.layers.AutoWrappedModule",
