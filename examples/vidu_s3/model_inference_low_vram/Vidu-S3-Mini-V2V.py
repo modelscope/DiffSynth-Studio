@@ -10,24 +10,28 @@ from diffsynth.pipelines.vidu_s3_editing import ViduS3EditingPipeline, ModelConf
 from diffsynth.core.attention.registry import register_attention_implementation
 from diffsynth.utils.custom_ops import sage_attention_8bit
 from diffsynth.utils.data.audio_video import write_video_audio
+from diffsynth.core.quant import QuantizeConfig, MixedQuantizeConfig
 from modelscope import dataset_snapshot_download
 
 vram_config = {
-    "offload_dtype": "disk", "offload_device": "disk",
-    "onload_dtype": "disk", "onload_device": "disk",
+    "offload_dtype": torch.bfloat16, "offload_device": "cpu",
+    "onload_dtype": torch.bfloat16, "onload_device": "cpu",
     "preparing_dtype": torch.bfloat16, "preparing_device": "cuda",
     "computation_dtype": torch.bfloat16, "computation_device": "cuda",
-    "pin_memory": True,
 }
+quantize = MixedQuantizeConfig(configs=[
+    QuantizeConfig(method="entropack_lossy_quant", exclude_modules=["c_mlp.linear_fc1", "c_mlp.linear_fc2"], backend_config_kwargs={"target_bpp": 4}),
+    QuantizeConfig(method="entropack_lossy_quant", target_modules=["c_mlp.linear_fc1", "c_mlp.linear_fc2"], backend_config_kwargs={"target_bpp": 6}),
+])
 register_attention_implementation("sage_attention_8bit", sage_attention_8bit)
 pipe = ViduS3EditingPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
     vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 0.5,
     model_configs=[
-        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-mini/backbone/bf16/model-*.safetensors", **vram_config),
+        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-mini/backbone/bf16/model-*.safetensors", **vram_config, quantize=quantize),
         ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/editing/quantized/model-*.safetensors", **vram_config),
         ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="lightvae/decoder.safetensors", **vram_config),
-        ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="model-*.safetensors", **vram_config),
+        ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="model-*.safetensors", **vram_config, quantize=quantize),
         ModelConfig(model_id="Wan-AI/Wan2.2-TI2V-5B", origin_file_pattern="Wan2.2_VAE.pth", **vram_config),
     ],
     tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./", **vram_config),
