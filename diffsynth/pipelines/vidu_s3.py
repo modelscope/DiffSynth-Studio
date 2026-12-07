@@ -1,18 +1,17 @@
 import math
 import hashlib
-from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
-from PIL import Image
+from PIL import Image, ImageOps
 from tqdm import tqdm
 
 from ..diffusion.base_pipeline import BasePipeline, PipelineUnit
 from ..diffusion.flow_match import FlowMatchScheduler
 from ..core.loader.config import ModelConfig
 from ..core.device.npu_compatible_device import get_device_type
-from ..models.vidu_s3_dit import ViduS3DiT, ChunkKV, EditingPositions, split_sequence, gather_sequence, sequence_counts
-from ..models.vidu_s3_moe_dit import ViduS3MoEDiT, EditingWindow
+from ..models.vidu_s3_dit import ViduS3DiT, ChunkKV, split_sequence, sequence_counts
+from ..models.vidu_s3_moe_dit import ViduS3MoEDiT
 from ..models.vidu_s3_refiner import ViduS3Refiner
 from ..models.vidu_s3_text_encoder import ViduS3TextEncoder
 from ..models.vidu_s3_wav2vec import ViduS3Wav2Vec
@@ -28,139 +27,12 @@ CHUNK_SAMPLES = 24000
 CHUNK_TOKENS = 25
 AUDIO_LATENT_CHANNELS = 64
 BODY_FRAMES = 3
-RESOLUTION_PRESETS = {"512": 512, "720p": 960, "1080p": 1440}
 
 
-@dataclass
-class PromptSegment:
-    start: float
-    end: float
-    prompt: str
-
-
-def parse_prompt_timeline(prompt, duration=None):
-    import json
-    if isinstance(prompt, str):
-        stripped = prompt.strip()
-        if stripped.startswith("[") or stripped.startswith("{"):
-            prompt = json.loads(stripped)
-        else:
-            return [PromptSegment(0.0, duration if duration is not None else float("inf"), prompt)]
-    if isinstance(prompt, dict):
-        prompt = [prompt]
-    segments = []
-    for item in prompt:
-        if isinstance(item, dict):
-            if "time_range" in item:
-                start, end = item["time_range"]
-                rest = {k: v for k, v in item.items() if k != "time_range"}
-                text = rest["prompt"] if list(rest.keys()) == ["prompt"] else json.dumps(rest, ensure_ascii=False)
-            else:
-                start, end, text = item["start"], item["end"], item["prompt"]
-        else:
-            start, end, text = item
-        segments.append(PromptSegment(float(start), float(end), text))
-    segments.sort(key=lambda s: s.start)
-    if duration is not None:
-        segments = [s for s in segments if s.start < duration]
-        if segments:
-            segments[-1] = PromptSegment(segments[-1].start, duration, segments[-1].prompt)
-    return segments
-
-
-def resolve_resolution(preset, image=None):
-    side = RESOLUTION_PRESETS.get(str(preset), int(preset))
-    if image is None:
-        height = width = side
-    else:
-        w, h = image.size if isinstance(image, Image.Image) else (image.shape[-1], image.shape[-2])
-        scale = math.sqrt(side * side / (w * h))
-        height, width = h * scale, w * scale
-    height = max(16, round(height / 16) * 16)
-    width = max(16, round(width / 16) * 16)
-    return height, width
-
-
-def editing_resolution(preset, width, height):
-    side = RESOLUTION_PRESETS.get(str(preset), int(preset))
-    scale = math.sqrt(side * side / (width * height))
-    return max(1, int(height * scale / 16)) * 16, max(1, int(width * scale / 16)) * 16
-
-
-def load_image_tensor(image, height, width, resample=Image.BICUBIC):
-    if isinstance(image, Image.Image):
-        from PIL import ImageOps
-        image = ImageOps.exif_transpose(image)
-        if image.mode == "RGBA":
-            background = Image.new("RGB", image.size, "white")
-            background.paste(image, mask=image.getchannel("A"))
-            image = background
-        image = image.convert("RGB").resize((width, height), resample)
-        import numpy as np
-        tensor = torch.from_numpy(np.array(image)).permute(2, 0, 1).float()
-    else:
-        tensor = image.float()
-        if tensor.ndim == 3:
-            tensor = F.interpolate(tensor.unsqueeze(0), size=(height, width), mode="bicubic", align_corners=False)[0]
-    return (tensor / 127.5 - 1).unsqueeze(0).unsqueeze(2)
-
-
-def fit_audio(audio, duration):
-    if audio.ndim != 3 or audio.shape[0] != 1:
-        raise ValueError(f"audio must be [1, C, T], got {tuple(audio.shape)}")
-    if audio.shape[1] == 1:
-        audio = audio.repeat(1, 2, 1)
-    elif audio.shape[1] > 2:
-        audio = audio[:, :2]
-    target = max(1, int(duration * AUDIO_SAMPLE_RATE))
-    target = -(-target // CHUNK_SAMPLES) * CHUNK_SAMPLES
-    audio = audio.clamp(-1, 1)[..., :target]
-    return F.pad(audio, (0, max(0, target - audio.shape[-1])))
-
-
-def encode_audio_chunks(audio_vae, waveform, token_boundaries, overlap_tokens=0):
-    stride = audio_vae_downsampling_ratio(audio_vae)
-    pieces = []
-    for start, stop in zip(token_boundaries, token_boundaries[1:]):
-        left = max(0, (start - overlap_tokens) * stride)
-        right = min(waveform.shape[-1], (stop + overlap_tokens) * stride)
-        latent = audio_vae.encode(waveform[..., left:right])
-        drop = start - left // stride
-        pieces.append(latent[..., drop:drop + stop - start])
-    return torch.cat(pieces, dim=2)
-
-
-def audio_vae_downsampling_ratio(audio_vae):
-    return 960
-
-
-def build_avatar_audio(audio, duration, audio_vae, wav2vec, device):
-    if abs(duration * 2 - round(duration * 2)) > 1e-6:
-        raise ValueError("avatar audio requires duration in 0.5 s steps")
-    body = fit_audio(audio, duration)
-    head = body.new_zeros(1, body.shape[1], round(AUDIO_SAMPLE_RATE * HEAD_SECONDS))
-    boundaries = range(0, body.shape[-1] // 960 + 1, CHUNK_TOKENS)
-    latents = torch.cat(
-        [audio_vae.encode(head), encode_audio_chunks(audio_vae, body, boundaries, overlap_tokens=5)], dim=2)
-    speech = wav2vec.encode(torch.cat([head, body], dim=-1)).transpose(1, 2)
-    if latents.shape[-1] != speech.shape[-1]:
-        raise ValueError(f"audio condition length mismatch: {latents.shape[-1]} != {speech.shape[-1]}")
-    return torch.cat([latents.to(device), speech.to(device)], dim=1)
-
-
-def vae_encode(pipe, pixels):
-    vae = pipe.vae
-    device = next(vae.model.parameters()).device
-    with torch.autocast("cuda", enabled=False):
-        mean = vae.mean.to(dtype=torch.bfloat16, device=device)
-        inv_std = 1.0 / vae.std.to(dtype=torch.bfloat16, device=device)
-    with torch.autocast(device.type, dtype=torch.bfloat16):
-        return vae.model.encode(pixels.to(device=device, dtype=torch.bfloat16), [mean, inv_std])
-
-
-class ViduS3Pipeline(BasePipeline):
+class ViduS3AvatarPipeline(BasePipeline):
     def __init__(self, device=get_device_type(), torch_dtype=torch.bfloat16):
-        super().__init__(device=device, torch_dtype=torch_dtype, height_division_factor=16, width_division_factor=16)
+        super().__init__(device=device, torch_dtype=torch_dtype, height_division_factor=16, width_division_factor=16,
+                         time_division_factor=4, time_division_remainder=1)
         self.scheduler = FlowMatchScheduler("Vidu-S3")
         self.scheduler_refiner = FlowMatchScheduler("Vidu-S3")
         self.text_encoder: ViduS3TextEncoder = None
@@ -174,11 +46,11 @@ class ViduS3Pipeline(BasePipeline):
         self.in_iteration_models = ("dit",)
         self.in_iteration_models_refiner = ("refiner_dit",)
         self.units = [
-            ViduS3Unit_ShapeChecker(),
-            ViduS3Unit_PromptEmbedder(),
-            ViduS3Unit_InputImageEmbedder(),
-            ViduS3Unit_InputAudioEmbedder(),
-            ViduS3Unit_NoiseInitializer(),
+            ViduS3AvatarUnit_ShapeChecker(),
+            ViduS3AvatarUnit_PromptEmbedder(),
+            ViduS3AvatarUnit_NoiseInitializer(),
+            ViduS3AvatarUnit_InputImageEmbedder(),
+            ViduS3AvatarUnit_InputAudioEmbedder(),
         ]
         self.model_fn = model_fn_vidu_s3
         self.model_fn_refiner = model_fn_vidu_s3_refiner
@@ -193,7 +65,7 @@ class ViduS3Pipeline(BasePipeline):
         tokenizer_config: ModelConfig = None,
         vram_limit: float = None,
     ):
-        pipe = ViduS3Pipeline(device=device, torch_dtype=torch_dtype)
+        pipe = ViduS3AvatarPipeline(device=device, torch_dtype=torch_dtype)
         model_pool = pipe.download_and_load_models(model_configs, vram_limit)
         pipe.text_encoder = model_pool.fetch_model("vidu_s3_text_encoder")
         pipe.dit = model_pool.fetch_model("vidu_s3_dit")
@@ -205,66 +77,38 @@ class ViduS3Pipeline(BasePipeline):
         pipe.audio_vae = model_pool.fetch_model("vidu_s3_audio_vae")
         pipe.wav2vec = model_pool.fetch_model("vidu_s3_wav2vec")
         if tokenizer_config is not None:
-            tokenizer_config.skip_download = True
             tokenizer_config.download_if_necessary()
             from transformers import AutoTokenizer
-            import os
-            path = tokenizer_config.path
-            if isinstance(path, list):
-                path = os.path.dirname(path[0])
-            elif isinstance(path, str) and os.path.isfile(path):
-                path = os.path.dirname(path)
-            pipe.tokenizer = AutoTokenizer.from_pretrained(path)
-            pipe.tokenizer.padding_side = "right"
+            pipe.tokenizer = AutoTokenizer.from_pretrained(tokenizer_config.path)
+        pipe.vram_management_enabled = pipe.check_vram_management_state()
         return pipe
-
-    def encode_prompt(self, prompt, max_length=4096):
-        batch = self.tokenizer([prompt], truncation=True, max_length=max_length, padding=False, return_tensors="pt")
-        device = next(self.text_encoder.parameters()).device
-        input_ids = batch["input_ids"].to(device)
-        attention_mask = batch["attention_mask"].to(device)
-        hidden = self.text_encoder(input_ids, attention_mask)
-        return hidden, attention_mask
 
     @torch.inference_mode()
     def __call__(
         self,
-        task="avatar",
-        prompt="",
-        image=None,
+        prompts=None,
+        time_ranges=None,
+        first_frame=None,
         audio=None,
-        video=None,
         reference_images=None,
-        duration=None,
-        num_frames=None,
-        height=None,
-        width=None,
-        resolution="512",
+        duration=10,
+        height=512,
+        width=512,
         seed=42,
+        rand_device="cpu",
         progress_bar_cmd=tqdm,
     ):
-        self.scheduler.set_timesteps_fn = FlowMatchScheduler.set_timesteps_vidu_s3
-        self.scheduler_refiner.set_timesteps_fn = FlowMatchScheduler.set_timesteps_vidu_s3
-        # audio encoding on CPU (fp32 DAC + bf16 wav2vec) to match the offline reference
-        if self.audio_vae is not None:
-            self.audio_vae.cpu()
-        if self.wav2vec is not None:
-            self.wav2vec.cpu()
         inputs_shared = {
-            "task": task, "prompt": prompt, "image": image, "audio": audio, "video": video,
-            "reference_images": reference_images, "duration": duration, "num_frames": num_frames,
-            "height": height, "width": width, "resolution": resolution, "seed": seed,
+            "prompts": prompts, "time_ranges": time_ranges, "first_frame": first_frame, "audio": audio,
+            "reference_images": reference_images, "duration": duration,
+            "height": height, "width": width, "seed": seed,
+            "rand_device": rand_device, "cfg_scale": 1.0,
         }
         inputs_posi, inputs_nega = {}, {}
         for unit in self.units:
-            data = unit.process(self, inputs_shared, inputs_posi, inputs_nega)
-            if data:
-                inputs_shared.update(data)
-        if task == "avatar":
-            latents = self.generate_avatar(inputs_shared, progress_bar_cmd)
-        else:
-            latents = self.generate_editing(inputs_shared, progress_bar_cmd)
-        frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
+            inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
+        latents = self.generate_avatar(inputs_shared, progress_bar_cmd)
+        frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd, task="avatar")
         return frames
 
     def generate_avatar(self, inputs, progress_bar_cmd):
@@ -274,65 +118,25 @@ class ViduS3Pipeline(BasePipeline):
             return self.generate_avatar_moe(inputs, progress_bar_cmd)
         sigmas, timesteps = self.scheduler.set_timesteps_fn(special_case="avatar")
         self.scheduler.sigmas, self.scheduler.timesteps = sigmas, timesteps
-        grid = (inputs["height"] // 16, inputs["width"] // 16)
-        generator = torch.Generator(device="cpu").manual_seed(inputs["seed"])
+        grid = inputs["grid"]
         captions = inputs["captions"]
         audio_ref, speech_cond = inputs["audio_ref"], inputs["speech_cond"]
         head = inputs["head_latent"]
         refs = inputs.get("reference_latents", ())
-        duration = inputs["duration"]
-        chunks = 1 + round(duration * 2)
+        noise = inputs["noise"]
+        chunks = 1 + round(inputs["duration"] * 2)
         cache = ()
         latents = []
-        active_caption = None
-        caption = None
         for chunk in progress_bar_cmd(range(chunks), desc="Avatar backbone"):
             prefill = chunk == 0
-            frames = 1 if prefill else BODY_FRAMES
-            prompt_time = max(0, chunk - 1) * 0.5
-            seg_index = 0
-            for i, seg in enumerate(captions):
-                if seg["start"] <= prompt_time:
-                    seg_index = i
-            seg = captions[seg_index]
-            new_prompt = prefill or seg["hidden"] is not active_caption
-            if new_prompt:
-                caption = dit.prepare_caption(seg["hidden"], seg["mask"], prefill)
-                active_caption = seg["hidden"]
-                dit.prompt = caption
-            else:
-                caption = dit.prompt
-            latents_chunk, cache, generator = model_fn_vidu_s3(
-                self, dit, chunk, prefill, frames, grid, caption, audio_ref, speech_cond,
-                head, refs, cache, generator, sigmas, timesteps,
+            latents_chunk, cache = model_fn_vidu_s3(
+                self, dit, chunk, prefill, grid, captions, audio_ref, speech_cond,
+                head, refs, cache, noise, sigmas, timesteps,
             )
             latents.append(latents_chunk)
         return latents
 
-    def generate_editing(self, inputs, progress_bar_cmd):
-        dit = self.dit
-        dit.reset()
-        if isinstance(dit, ViduS3MoEDiT):
-            return self.generate_editing_moe(inputs, progress_bar_cmd)
-        sigmas, timesteps = self.scheduler.set_timesteps_fn(special_case="editing")
-        self.scheduler.sigmas, self.scheduler.timesteps = sigmas, timesteps
-        source = inputs["source_latent"]
-        grid = tuple(source.shape[-2:])
-        refs = inputs["reference_latents"]
-        caption = dit.prepare_caption(inputs["captions"][0]["hidden"], inputs["captions"][0]["mask"], True)
-        generator = torch.Generator(device="cpu").manual_seed(inputs["seed"])
-        chunks = source.shape[2]
-        latents = []
-        for chunk in progress_bar_cmd(range(chunks), desc="Editing backbone"):
-            prefill = chunk == 0
-            latents_chunk, generator = model_fn_vidu_s3_editing(
-                self, dit, chunk, prefill, grid, caption, source, refs, generator, sigmas, timesteps,
-            )
-            latents.append(latents_chunk)
-        return latents
-
-    def refine_and_decode(self, inputs, latents, progress_bar_cmd):
-        task = inputs["task"]
+    def refine_and_decode(self, inputs, latents, progress_bar_cmd, task="avatar"):
         refiner = self.refiner_dit
         refiner.reset()
         light_vae = self.light_vae
@@ -361,7 +165,7 @@ class ViduS3Pipeline(BasePipeline):
                 frames = light_vae.decode_streaming_chunk(refined.to(device=device, dtype=torch.bfloat16))
             frames = frames.float().clamp_(-1, 1).squeeze(0).permute(1, 0, 2, 3).contiguous()
             if index + 1 < len(windows):
-                reference = vae_encode(self, frames[-1:].permute(1, 0, 2, 3).unsqueeze(0))
+                reference = self.vae.encode([frames[-1:].permute(1, 0, 2, 3).to(dtype=torch.bfloat16)], device=self.device)
             decoded.append(frames.cpu())
             start += window.shape[2]
         light_vae.decode_streaming_finish()
@@ -370,211 +174,211 @@ class ViduS3Pipeline(BasePipeline):
     def generate_avatar_moe(self, inputs, progress_bar_cmd):
         dit = self.dit
         sigmas, timesteps = self.scheduler.set_timesteps_fn(special_case="avatar")
-        grid = (inputs["height"] // 16, inputs["width"] // 16)
+        grid = inputs["grid"]
         dit.grid = grid
-        dit.generator = torch.Generator(device="cpu").manual_seed(inputs["seed"])
         captions = inputs["captions"]
         audio_ref, speech_cond = inputs["audio_ref"], inputs["speech_cond"]
         head = inputs["head_latent"]
         refs = dit.prepare_references(inputs.get("reference_latents", ()), 3)
-        duration = inputs["duration"]
-        chunks = 1 + round(duration * 2)
+        noise = inputs["noise"]
+        chunks = 1 + round(inputs["duration"] * 2)
         latents = []
-        active_caption = None
         for chunk in progress_bar_cmd(range(chunks), desc="Avatar MoE backbone"):
             prefill = chunk == 0
-            prompt_time = max(0, chunk - 1) * 0.5
-            seg_index = 0
-            for i, seg in enumerate(captions):
-                if seg["start"] <= prompt_time:
-                    seg_index = i
-            seg = captions[seg_index]
-            new_prompt = prefill or seg["hidden"] is not active_caption
-            prompt = dit.prepare_caption(seg["hidden"], seg["mask"]) if new_prompt else dit.prompt
-            active_caption = seg["hidden"]
-            caption_cache = [] if new_prompt else dit.caption_cache
-            audio = dit.prepare_audio(audio_ref, speech_cond, prefill)
-            if prefill:
-                dit.forward_with_context(head, prompt, 0.0, audio=audio, source=None, references=refs,
-                                         commit=True, caption_cache=caption_cache)
-                video = head
-            else:
-                frames = 3
-                height, width = grid
-                clean_sink = dit.chunk_index <= (dit.sink_frames - 1) // frames
-                noise = torch.randn((frames * height * width, 48), generator=dit.generator, device="cpu", dtype=torch.float32)
-                video = noise.to(dit.device).reshape(1, frames, height, width, 48).permute(0, 4, 1, 2, 3)
-                for t, next_t in zip(dit.timesteps[:0:-1], dit.timesteps[-2::-1]):
-                    velocity = dit.forward_with_context(
-                        video, prompt, t, audio=audio, source=None, references=refs,
-                        commit=next_t == 0.0 and not clean_sink, caption_cache=caption_cache,
-                    )
-                    video = video + (next_t - t) * velocity
-                if clean_sink:
-                    dit.forward_with_context(video, prompt, 0.0, audio=audio, source=None, references=refs,
-                                             commit=True, caption_cache=caption_cache)
-            dit.prompt = prompt
-            dit.caption_cache = caption_cache
-            latents.append(video.contiguous())
-        return latents
-
-    def generate_editing_moe(self, inputs, progress_bar_cmd):
-        dit = self.dit
-        source = inputs["source_latent"]
-        grid = tuple(source.shape[-2:])
-        dit.grid = grid
-        dit.generator = torch.Generator(device="cpu").manual_seed(inputs["seed"])
-        refs = dit.prepare_references(inputs["reference_latents"], 2)
-        dit.references = refs
-        prompt = dit.prepare_caption(inputs["captions"][0]["hidden"], inputs["captions"][0]["mask"])
-        dit.prompt = prompt
-        chunks = source.shape[2]
-        latents = []
-        height, width = grid
-        for chunk in progress_bar_cmd(range(chunks), desc="Editing MoE backbone"):
-            source_frame = source[:, :, chunk].unsqueeze(2).to(dit.device, torch.float32)
-            noise = torch.randn((height * width, 48), generator=dit.generator, device="cpu", dtype=torch.float32)
-            video = noise.to(dit.device).reshape(1, 1, height, width, 48).permute(0, 4, 1, 2, 3)
-            window = None
-            if len(dit.timesteps) > 2:
-                window = EditingWindow(
-                    dit.editing_positions(1, height, width, len(dit.history[0])),
-                    dit.history, tuple({} for _ in dit.history),
-                )
-            for evaluation, (t, next_t) in enumerate(zip(dit.timesteps[:0:-1], dit.timesteps[-2::-1])):
-                step_source = None if window is not None and evaluation > 0 else source_frame
-                velocity = dit.forward_with_context(
-                    video, prompt, t, audio=None, source=step_source, references=refs,
-                    commit=next_t == 0.0, editing_window=window,
-                )
-                video = video + (next_t - t) * velocity
-            latents.append(video.contiguous())
+            video = model_fn_vidu_s3_moe(
+                self, dit, chunk, prefill, grid, captions, audio_ref, speech_cond,
+                head, refs, noise, sigmas, timesteps,
+            )
+            latents.append(video)
         return latents
 
 
-class ViduS3Unit_ShapeChecker(PipelineUnit):
+class ViduS3AvatarUnit_ShapeChecker(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("task", "image", "video", "duration", "num_frames", "height", "width", "resolution"),
-                         output_params=("height", "width", "duration", "num_frames"))
+        super().__init__(input_params=("duration", "height", "width"),
+                         output_params=("height", "width", "duration", "grid"))
 
-    def process(self, pipe, inputs_shared, inputs_posi, inputs_nega):
-        task = inputs_shared["task"]
-        if task == "avatar":
-            duration = inputs_shared["duration"]
-            if duration is None:
-                duration = (inputs_shared["num_frames"] - 1) / 24
-            if abs(duration * 2 - round(duration * 2)) > 1e-6 or duration < 1:
-                raise ValueError("avatar duration must be >=1s in 0.5s steps")
-            num_frames = round(duration * 24) + 1
-            image = inputs_shared["image"]
-            if inputs_shared["height"] is not None:
-                height, width = inputs_shared["height"], inputs_shared["width"]
-            else:
-                height, width = resolve_resolution(inputs_shared["resolution"], image)
-            return {"height": height, "width": width, "duration": duration, "num_frames": num_frames}
-        video = inputs_shared["video"]
-        frames = video.shape[0] if isinstance(video, torch.Tensor) else inputs_shared["num_frames"]
-        inference_frames = max(9, frames)
-        inference_frames += (1 - inference_frames) % 4
-        if inputs_shared["height"] is not None:
-            height, width = inputs_shared["height"], inputs_shared["width"]
-        else:
-            src_h, src_w = video.shape[-2:]
-            height, width = editing_resolution(inputs_shared["resolution"], src_w, src_h)
-        return {"height": height, "width": width, "num_frames": inference_frames, "duration": frames / 24}
+    def process(self, pipe, duration, height, width):
+        if abs(duration * 2 - round(duration * 2)) > 1e-6 or duration < 1:
+            raise ValueError("avatar duration must be >=1s in 0.5s steps")
+        height, width = pipe.check_resize_height_width(height, width)
+        return {"height": height, "width": width, "duration": duration,
+                "grid": (height // 16, width // 16)}
 
 
-class ViduS3Unit_PromptEmbedder(PipelineUnit):
+class ViduS3AvatarUnit_PromptEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("task", "prompt", "duration"), output_params=("captions",),
+        super().__init__(input_params=("prompts", "time_ranges", "duration"), output_params=("captions",),
                          onload_model_names=("text_encoder",))
 
-    def process(self, pipe, inputs_shared, inputs_posi, inputs_nega):
-        task = inputs_shared["task"]
-        duration = inputs_shared["duration"]
-        segments = parse_prompt_timeline(inputs_shared["prompt"], duration if task == "avatar" else None)
-        if task == "editing" and len(segments) != 1:
-            raise ValueError("Editing uses one static prompt")
+    @staticmethod
+    def build_segments(prompts, time_ranges, duration=None):
+        if len(prompts) != len(time_ranges):
+            raise ValueError("prompts and time_ranges must have the same length")
+        segments = [(float(s), float(e), t) for t, (s, e) in zip(prompts, time_ranges)]
+        segments.sort(key=lambda s: s[0])
+        previous_end = None
+        for index, (start, end, _) in enumerate(segments):
+            if not math.isfinite(start) or not math.isfinite(end):
+                raise ValueError(f"prompt timeline item {index} has non-finite times")
+            if start < 0 or end <= start:
+                raise ValueError(f"prompt timeline item {index} has invalid range [{start}, {end}]")
+            if previous_end is not None and start < previous_end - 1e-6:
+                raise ValueError(f"prompt timeline item {index} overlaps the previous segment")
+            previous_end = end
+        if duration is not None:
+            segments = [s for s in segments if s[0] < duration]
+            if segments:
+                segments[-1] = (segments[-1][0], duration, segments[-1][2])
+        return segments
+
+    @staticmethod
+    def encode_prompt(pipe, prompt, max_length=4096):
+        batch = pipe.tokenizer([prompt], truncation=True, max_length=max_length, padding=False, return_tensors="pt")
+        device = next(pipe.text_encoder.parameters()).device
+        input_ids = batch["input_ids"].to(device)
+        attention_mask = batch["attention_mask"].to(device)
+        hidden = pipe.text_encoder(input_ids, attention_mask)
+        return hidden, attention_mask
+
+    def process(self, pipe, prompts, time_ranges, duration):
+        pipe.load_models_to_device(self.onload_model_names)
+        segments = self.build_segments(prompts, time_ranges, duration)
         captions = []
-        for seg in segments:
-            hidden, mask = pipe.encode_prompt(seg.prompt)
-            captions.append({"start": seg.start, "end": seg.end, "hidden": hidden, "mask": mask})
+        for start, end, text in segments:
+            hidden, mask = self.encode_prompt(pipe, text)
+            captions.append({"start": start, "end": end, "hidden": hidden, "mask": mask})
         return {"captions": captions}
 
 
-class ViduS3Unit_InputImageEmbedder(PipelineUnit):
+class ViduS3AvatarUnit_InputImageEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("task", "image", "video", "reference_images", "height", "width", "num_frames"),
-                         output_params=("head_latent", "hr_reference", "source_latent", "reference_latents"),
+        super().__init__(input_params=("first_frame", "reference_images", "height", "width"),
+                         output_params=("head_latent", "hr_reference", "reference_latents"),
                          onload_model_names=("vae",))
 
-    def process(self, pipe, inputs_shared, inputs_posi, inputs_nega):
-        task = inputs_shared["task"]
-        height, width = inputs_shared["height"], inputs_shared["width"]
-        out = {}
-        if task == "avatar":
-            image = inputs_shared["image"]
-            pixels = load_image_tensor(image, height, width)
-            hr_pixels = load_image_tensor(image, 2 * height, 2 * width)
-            out["head_latent"] = vae_encode(pipe, pixels).cpu()
-            out["hr_reference"] = vae_encode(pipe, hr_pixels).cpu()
-            refs = inputs_shared.get("reference_images") or ()
-            out["reference_latents"] = tuple(vae_encode(pipe, load_image_tensor(r, height, width)).cpu() for r in refs)
-        else:
-            video = inputs_shared["video"]
-            if isinstance(video, torch.Tensor):
-                pixels = video.float()
-                if pixels.ndim == 4:
-                    pixels = pixels.permute(1, 0, 2, 3).unsqueeze(0)
-                pixels = F.interpolate(pixels[0], size=(height, width), mode="bilinear", align_corners=False, antialias=True)
-                pixels = pixels.unsqueeze(0)
-            else:
-                raise ValueError("editing video must be a [T,3,H,W] or [3,T,H,W] tensor in [-1,1]")
-            n = pixels.shape[2]
-            target = inputs_shared["num_frames"]
-            if n < target:
-                pixels = torch.cat([pixels, pixels[:, :, -1:].expand(-1, -1, target - n, -1, -1)], dim=2)
-            out["source_latent"] = vae_encode(pipe, pixels).cpu()
-            refs = inputs_shared.get("reference_images") or ()
-            if not 1 <= len(refs) <= 2:
-                raise ValueError("Editing requires one or two reference images")
-            ref_latents = []
-            for r in refs:
-                rw, rh = r.size if isinstance(r, Image.Image) else (r.shape[-1], r.shape[-2])
-                r_height, r_width = editing_resolution(inputs_shared["resolution"], rw, rh)
-                ref_latents.append(vae_encode(pipe, load_image_tensor(r, r_height, r_width, resample=Image.BILINEAR)).cpu())
-            out["reference_latents"] = tuple(ref_latents)
+    @staticmethod
+    def load_image_tensor(pipe, image, height, width, resample=Image.BICUBIC):
+        if not isinstance(image, Image.Image):
+            raise TypeError("load_image_tensor expects a PIL.Image.Image")
+        image = ImageOps.exif_transpose(image)
+        if image.mode == "RGBA":
+            background = Image.new("RGB", image.size, "white")
+            background.paste(image, mask=image.getchannel("A"))
+            image = background
+        image = image.convert("RGB").resize((width, height), resample)
+        tensor = pipe.preprocess_image(image, torch_dtype=torch.float32, device="cpu")
+        return tensor.unsqueeze(2)
+
+    @staticmethod
+    def reference_resolution(area, width, height):
+        scale = math.sqrt(area / (width * height))
+        return max(1, round(height * scale / 16)) * 16, max(1, round(width * scale / 16)) * 16
+
+    def process(self, pipe, first_frame, reference_images, height, width):
+        pipe.load_models_to_device(self.onload_model_names)
+        pixels = self.load_image_tensor(pipe, first_frame, height, width)
+        hr_pixels = self.load_image_tensor(pipe, first_frame, 2 * height, 2 * width)
+        out = {"head_latent": pipe.vae.encode([pixels[0].to(dtype=torch.bfloat16)], device=pipe.device).cpu(),
+               "hr_reference": pipe.vae.encode([hr_pixels[0].to(dtype=torch.bfloat16)], device=pipe.device).cpu()}
+        refs = reference_images or ()
+        ref_latents = []
+        for r in refs:
+            rw, rh = r.size if isinstance(r, Image.Image) else (r.shape[-1], r.shape[-2])
+            r_height, r_width = self.reference_resolution(height * width, rw, rh)
+            ref_latents.append(pipe.vae.encode([self.load_image_tensor(pipe, r, r_height, r_width)[0].to(dtype=torch.bfloat16)], device=pipe.device).cpu())
+        out["reference_latents"] = tuple(ref_latents)
         return out
 
 
-class ViduS3Unit_InputAudioEmbedder(PipelineUnit):
+class ViduS3AvatarUnit_InputAudioEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("task", "audio", "duration"), output_params=("audio_ref", "speech_cond"),
+        super().__init__(input_params=("audio", "duration"), output_params=("audio_ref", "speech_cond"),
                          onload_model_names=("audio_vae", "wav2vec"))
 
-    def process(self, pipe, inputs_shared, inputs_posi, inputs_nega):
-        if inputs_shared["task"] != "avatar":
-            return {}
-        audio = inputs_shared["audio"]
+    @staticmethod
+    def audio_vae_downsampling_ratio(audio_vae):
+        return 960
+
+    @staticmethod
+    def encode_audio_chunks(audio_vae, waveform, token_boundaries, overlap_tokens=0):
+        stride = ViduS3AvatarUnit_InputAudioEmbedder.audio_vae_downsampling_ratio(audio_vae)
+        pieces = []
+        for start, stop in zip(token_boundaries, token_boundaries[1:]):
+            left = max(0, (start - overlap_tokens) * stride)
+            right = min(waveform.shape[-1], (stop + overlap_tokens) * stride)
+            latent = audio_vae.encode(waveform[..., left:right])
+            drop = start - left // stride
+            pieces.append(latent[..., drop:drop + stop - start])
+        return torch.cat(pieces, dim=2)
+
+    @staticmethod
+    def fit_audio(audio, duration):
+        if audio.ndim != 3 or audio.shape[0] != 1:
+            raise ValueError(f"audio must be [1, C, T], got {tuple(audio.shape)}")
+        if audio.shape[1] == 1:
+            audio = audio.repeat(1, 2, 1)
+        elif audio.shape[1] > 2:
+            audio = audio[:, :2]
+        target = max(1, int(duration * AUDIO_SAMPLE_RATE))
+        target = -(-target // CHUNK_SAMPLES) * CHUNK_SAMPLES
+        audio = audio.clamp(-1, 1)[..., :target]
+        return F.pad(audio, (0, max(0, target - audio.shape[-1])))
+
+    @staticmethod
+    def build_avatar_audio(audio, duration, audio_vae, wav2vec, device):
+        if abs(duration * 2 - round(duration * 2)) > 1e-6:
+            raise ValueError("avatar audio requires duration in 0.5 s steps")
+        body = ViduS3AvatarUnit_InputAudioEmbedder.fit_audio(audio, duration)
+        head = body.new_zeros(1, body.shape[1], round(AUDIO_SAMPLE_RATE * HEAD_SECONDS))
+        boundaries = range(0, body.shape[-1] // 960 + 1, CHUNK_TOKENS)
+        latents = torch.cat(
+            [audio_vae.encode(head), ViduS3AvatarUnit_InputAudioEmbedder.encode_audio_chunks(audio_vae, body, boundaries, overlap_tokens=5)], dim=2)
+        speech = wav2vec.encode(torch.cat([head, body], dim=-1)).transpose(1, 2)
+        if latents.shape[-1] != speech.shape[-1]:
+            raise ValueError(f"audio condition length mismatch: {latents.shape[-1]} != {speech.shape[-1]}")
+        return torch.cat([latents.to(device), speech.to(device)], dim=1)
+
+    def process(self, pipe, audio, duration):
         if audio is None:
             raise ValueError("avatar requires driving audio")
+        pipe.load_models_to_device(self.onload_model_names)
         if audio.ndim == 2:
             audio = audio.unsqueeze(0)
         device = torch.device(pipe.device)
-        features = build_avatar_audio(audio, inputs_shared["duration"], pipe.audio_vae, pipe.wav2vec, device)
+        features = self.build_avatar_audio(audio, duration, pipe.audio_vae, pipe.wav2vec, device)
         return {"audio_ref": features[:, :AUDIO_LATENT_CHANNELS], "speech_cond": features[:, AUDIO_LATENT_CHANNELS:]}
 
 
-class ViduS3Unit_NoiseInitializer(PipelineUnit):
+class ViduS3AvatarUnit_NoiseInitializer(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("seed",), output_params=("noise_seed",))
+        super().__init__(input_params=("seed", "rand_device", "grid", "duration"), output_params=("noise",))
 
-    def process(self, pipe, inputs_shared, inputs_posi, inputs_nega):
-        return {"noise_seed": inputs_shared["seed"]}
+    def process(self, pipe, seed, rand_device, grid, duration):
+        height, width = grid
+        n_decode = round(duration * 2)
+        shape = (n_decode * BODY_FRAMES * height * width, 48)
+        noise = pipe.generate_noise(shape, seed=seed, rand_device="cpu",
+                                    rand_torch_dtype=torch.float32, device="cpu", torch_dtype=torch.float32)
+        return {"noise": noise}
 
 
-def model_fn_vidu_s3(pipe, dit, chunk, prefill, frames, grid, caption, audio_ref, speech_cond,
-                     head, refs, cache, generator, sigmas, timesteps):
+def model_fn_vidu_s3(pipe, dit, chunk, prefill, grid, captions, audio_ref, speech_cond,
+                     head, refs, cache, noise, sigmas, timesteps):
+    frames = 1 if prefill else BODY_FRAMES
+    prompt_time = max(0, chunk - 1) * 0.5
+    seg_index = 0
+    for i, seg in enumerate(captions):
+        if seg["start"] <= prompt_time:
+            seg_index = i
+    seg = captions[seg_index]
+    new_prompt = prefill or seg["hidden"] is not getattr(dit, "_active_caption_hidden", None)
+    if new_prompt:
+        caption = dit.prepare_caption(seg["hidden"], seg["mask"], prefill)
+        dit._active_caption_hidden = seg["hidden"]
+        dit.prompt = caption
+    else:
+        caption = dit.prompt
     dit.ensure_precomputed()
     device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else next(dit.parameters()).device
     dit.refresh_modulation_device(device)
@@ -610,7 +414,7 @@ def model_fn_vidu_s3(pipe, dit, chunk, prefill, frames, grid, caption, audio_ref
         video = head[0, :, 0].flatten(1).T.to(device, dtype)
         _, new_video = dit(video, 0, conditions, cache, video_rope, history_rope, write=True)
     else:
-        video = torch.randn((frames * height * width, 48), generator=generator, device="cpu", dtype=torch.float32)
+        video = noise[(chunk - 1) * frames * height * width: chunk * frames * height * width]
         video = video.to(device, dtype).float()
         in_sink = chunk < dit.sink_chunks
         for step in range(len(dit.timesteps) - 1, 0, -1):
@@ -625,51 +429,44 @@ def model_fn_vidu_s3(pipe, dit, chunk, prefill, frames, grid, caption, audio_ref
     if len(cache) > dit.sink_chunks + dit.window_chunks:
         cache = cache[:dit.sink_chunks] + cache[-dit.window_chunks:]
     video = video.reshape(frames, height, width, 48).permute(3, 0, 1, 2).unsqueeze(0).contiguous()
-    return video, cache, generator
+    return video, cache
 
 
-def model_fn_vidu_s3_editing(pipe, dit, chunk, prefill, grid, caption, source, refs, generator, sigmas, timesteps):
-    dit.ensure_precomputed()
-    device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else next(dit.parameters()).device
-    dit.refresh_modulation_device(device)
-    dtype = dit.dtype
+def model_fn_vidu_s3_moe(pipe, dit, chunk, prefill, grid, captions, audio_ref, speech_cond,
+                         head, refs, noise, sigmas, timesteps):
+    prompt_time = max(0, chunk - 1) * 0.5
+    seg_index = 0
+    for i, seg in enumerate(captions):
+        if seg["start"] <= prompt_time:
+            seg_index = i
+    seg = captions[seg_index]
+    new_prompt = prefill or seg["hidden"] is not getattr(dit, "_active_caption_hidden", None)
+    prompt = dit.prepare_caption(seg["hidden"], seg["mask"]) if new_prompt else dit.prompt
+    dit._active_caption_hidden = seg["hidden"]
+    caption_cache = [] if new_prompt else dit.caption_cache
+    audio = dit.prepare_audio(audio_ref, speech_cond, prefill)
     height, width = grid
-    head_dim = dit.patch_embed[0].out_features // dit.num_heads
-    source_frame = source[0, :, chunk].flatten(1).T.to(device, dtype)
     if prefill:
-        ref_grids = [tuple(r.shape[2:]) for r in refs]
-        reference_rope = video_rotary(ref_grids, 0, head_dim, device, mode="pow", pinned=len(refs) > 1)
-        reference_segment = temporal_rotary(2, 1, head_dim, device, mode="pow", dtype=dtype)
-        reference = refs[0][0, :, 0].flatten(1).T.to(device, dtype)
-        if len(refs) == 2:
-            reference = torch.cat((reference, refs[1][0, :, 0].flatten(1).T.to(device, dtype)))
-        reference = dit.patch_embed(reference)
-        caption_tokens = dit.c_embed(caption)
-        conditions = []
-        for block in dit.vidu_blocks:
-            reference, caption_tokens, condition = block.prefill_editing(reference, caption_tokens, reference_rope, reference_segment)
-            conditions.append(condition)
-        dit.static_conditions = tuple(conditions)
+        dit.forward_with_context(head, prompt, 0.0, audio=audio, source=None, references=refs,
+                                 commit=True, caption_cache=caption_cache)
+        video = head
     else:
-        generator = generator.clone_state()
-    cache = dit.editing_cache
-    sink_count = min(dit.sink_chunks, len(cache))
-    source_segment = temporal_rotary(1, 1, head_dim, device, mode="pow", dtype=dtype)
-    pos = EditingPositions(
-        video_rotary([(1, height, width)], len(cache), head_dim, device, mode="pow"),
-        video_rotary([(len(cache) - sink_count, height, width)], sink_count, head_dim, device, mode="pow"),
-        source_segment, sink_count)
-    video = torch.randn((height * width, 48), generator=generator, device="cpu", dtype=torch.float32).to(device)
-    for step in range(len(dit.timesteps) - 1, 0, -1):
-        s, t = dit.timesteps[step - 1], dit.timesteps[step]
-        velocity, current = dit.editing_step(video.to(dtype), source_frame, step, pos, cache,
-                                             cache_sink=chunk < dit.sink_chunks, write=step == 1)
-        video = video + velocity * (s - t)
-    cache = (*cache, current)
-    if len(cache) > dit.sink_chunks + dit.window_chunks:
-        cache = cache[:dit.sink_chunks] + cache[-dit.window_chunks:]
-    dit.editing_cache = cache
-    return video.T.reshape(1, 48, 1, height, width).contiguous(), generator
+        frames = BODY_FRAMES
+        clean_sink = dit.chunk_index <= (dit.sink_frames - 1) // frames
+        chunk_noise = noise[(chunk - 1) * frames * height * width: chunk * frames * height * width]
+        video = chunk_noise.to(dit.device).reshape(1, frames, height, width, 48).permute(0, 4, 1, 2, 3)
+        for t, next_t in zip(dit.timesteps[:0:-1], dit.timesteps[-2::-1]):
+            velocity = dit.forward_with_context(
+                video, prompt, t, audio=audio, source=None, references=refs,
+                commit=next_t == 0.0 and not clean_sink, caption_cache=caption_cache,
+            )
+            video = video + (next_t - t) * velocity
+        if clean_sink:
+            dit.forward_with_context(video, prompt, 0.0, audio=audio, source=None, references=refs,
+                                     commit=True, caption_cache=caption_cache)
+    dit.prompt = prompt
+    dit.caption_cache = caption_cache
+    return video.contiguous()
 
 
 def model_fn_vidu_s3_refiner(pipe, refiner, window, reference, audio_slice, start, seed, task):
