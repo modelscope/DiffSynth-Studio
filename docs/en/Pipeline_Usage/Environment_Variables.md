@@ -30,10 +30,6 @@ Model download root directory. Can be set to any local path. If `local_model_pat
 
 Attention mechanism implementation method. Can be set to `customized_fa_kernel`, `flash_attention_4`, `flash_attention_3`, `flash_attention_2`, `sage_attention`, `xformers`, or `torch`. When this environment variable is not set, the implementation is selected automatically in the order `customized_fa_kernel`, `flash_attention_4`, `flash_attention_3`, `flash_attention_2`, `xformers`, `torch`. Sage Attention is not enabled automatically because its gradient backward pass introduces a large error that degrades training quality; set `sage_attention` explicitly to use it. An unknown or unavailable value raises a `ValueError` listing the currently available implementations. See [`./core/attention.md`](../API_Reference/core/attention.md) for details.
 
-## `DIFFSYNTH_DISK_MAP_BUFFER_SIZE`
-
-Buffer size in disk mapping. Default is 1B (1000000000). Larger values occupy more memory but result in faster speeds.
-
 ## `DIFFSYNTH_PREFETCH_DEPTH`
 
 Depth of asynchronous weight prefetch (how many modules to prefetch ahead). Default is `1`; set `0` to disable. When enabled, while a streaming module (a layer not resident in GPU memory) is computing, the weights of upcoming modules are copied to the GPU on a dedicated device stream by a background worker, overlapping weight transfer with compute to hide copy time. Applies to both CPU offload and disk offload (disk reads also run on the background worker). A larger depth keeps more in-flight replicas and uses more GPU memory. On device backends lacking the required stream/memory APIs, prefetch is turned off with a one-time warning.

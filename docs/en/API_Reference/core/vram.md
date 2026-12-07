@@ -61,6 +61,14 @@ print(state_dict["img_in.weight"])
 
 `DiskMap` is a functionality implemented using the characteristics of `.safetensors` files. Therefore, when using `.bin`, `.pth`, `.ckpt`, and other binary files, model parameters are fully loaded, which causes Disk Offload to not support these formats of files. **We do not recommend developers to continue using these formats of files.**
 
+Tensors are read by `diffsynth.core.vram.safetensors_io`, a small reader that parses the JSON header with `pread` and copies the requested tensor into a buffer owned by the returned tensor. Compared with a memory-mapped reader this means:
+
+* opening a checkpoint costs one file descriptor and a few KB for the header, instead of reserving virtual memory as large as the file;
+* a tensor is released as soon as the caller drops it, so there is no library-side cache and `DiskMap.flush_files` is a no-op kept for backward compatibility;
+* no mapping has to be dropped between Layers, so disk offload does not need to duplicate and clone tensors.
+
+Large tensors are read by several threads at once, so reading throughput is on par with a memory-mapped implementation. If a file contains a dtype the reader does not understand (for example packed `F4`/`F6`), `DiskMap` transparently falls back to the `safetensors` library.
+
 ## Replacable Modules for VRAM Management
 
 When `DiffSynth-Studio`'s VRAM management is enabled, the modules inside the model will be replaced with replacable modules in `diffsynth.core.vram.layers`. For usage, see [Fine-grained VRAM Management Scheme](../../Developer_Guide/Enabling_VRAM_management.md#writing-fine-grained-vram-management-schemes).
