@@ -61,9 +61,9 @@ pipe = ViduS3AvatarPipeline.from_pretrained(
     ],
     tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./", **vram_config),
 )
-prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-IA2V/avatar_example_prompt.json")
-first_frame = Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-IA2V/avatar_example_image.png")
-audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-IA2V/avatar_example_audio.wav", resample=True, resample_rate=48000)
+prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-IA2V/avatar_example_prompt.json")
+first_frame = Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-IA2V/avatar_example_image.png")
+audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-IA2V/avatar_example_audio.wav", resample=True, resample_rate=48000)
 audio = convert_to_stereo(audio).unsqueeze(0)
 images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, height=688, width=384, audio=audio, duration=10, seed=42)
 mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
@@ -74,10 +74,10 @@ write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-IA2V.mp4", fps=24, a
 
 |模型 ID|推理|低显存推理|全量训练|全量训练后验证|LoRA 训练|LoRA 训练后验证|
 |-|-|-|-|-|-|-|
-|[GensPI/Vidu-S3: Avatar-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidus3/model_inference/Vidu-S3-Mini-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidus3/model_inference_low_vram/Vidu-S3-Mini-IA2V.py)|-|-|-|-|
-|[GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidus3/model_inference/Vidu-S3-Mini-INT8-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidus3/model_inference_low_vram/Vidu-S3-Mini-INT8-IA2V.py)|-|-|-|-|
-|[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidus3/model_inference/Vidu-S3-Mini-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidus3/model_inference_low_vram/Vidu-S3-Mini-V2V.py)|-|-|-|-|
-|[GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidus3/model_inference/Vidu-S3-Mini-INT8-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidus3/model_inference_low_vram/Vidu-S3-Mini-INT8-V2V.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Avatar-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-IA2V.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-IA2V.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-V2V.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-V2V.py)|-|-|-|-|
 
 ## 模型推理
 
@@ -86,7 +86,7 @@ Vidu-S3 提供两个输入规范不同的独立 pipeline：
 * `ViduS3AvatarPipeline`（`diffsynth.pipelines.vidu_s3`）——音频驱动人像动画（IA2V）。
 * `ViduS3EditingPipeline`（`diffsynth.pipelines.vidu_s3_editing`）——参考图引导视频编辑（V2V）。
 
-模型通过 `from_pretrained` 加载，详见[加载模型](../Pipeline_Usage/Model_Inference.md#加载模型)。两个 pipeline 均返回 PIL 图像列表。
+模型通过 `from_pretrained` 加载，详见[加载模型](../Pipeline_Usage/Model_Inference.md#加载模型)。两个 pipeline 均返回 PIL 图像列表，采用 backbone 低分辨率分块因果生成、refiner 2x latent 上采样单步精修、LightVAE 流式解码。
 
 ### 注意力后端
 
@@ -138,12 +138,12 @@ pipe = ViduS3EditingPipeline.from_pretrained(
     ],
     tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./"),
 )
-prompt = open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_prompt.txt").read()
-video_data = VideoData("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_source.mp4")
+prompt = open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-V2V/editing_example_prompt.txt").read()
+video_data = VideoData("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-V2V/editing_example_source.mp4")
 video = [video_data[i] for i in range(241)]  # ~10s at 24fps
 reference_images = [
-    Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_subject.webp"),
-    Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_background.png"),
+    Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-V2V/editing_example_subject.webp"),
+    Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-V2V/editing_example_background.png"),
 ]
 images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42)
 write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-V2V.mp4", fps=24)
@@ -157,7 +157,7 @@ write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu
 * `height` / `width`: 输出分辨率（像素，默认 `512×512`），取整到 16 的倍数。参考图按 `height*width` 面积保各自宽高比缩放。推荐面积档位：`512²`、`960²`（720p）、`1440²`（1080p）。
 * `seed`: 随机种子，默认 42。
 
-backbone 在低分辨率分块因果生成，refiner 做 2x latent 上采样与单步精修，LightVAE 流式解码。Editing 无音频分支，输出为无声视频——如需声音请自行混入源音频。
+Editing 无音频分支，输出为无声视频——如需声音请自行混入源音频。
 
 ### 量化与显存说明
 
