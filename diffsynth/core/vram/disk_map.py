@@ -1,28 +1,20 @@
-"""On-demand tensor access for CPU offload and disk offload.
-
-Tensors are read with ``pread`` by :mod:`.safetensors_io`, which keeps no cache,
-so ``flush_files`` has nothing to release and reads need no defensive copies.
-"""
+"""On-demand tensor access used by CPU offload and disk offload."""
 
 import weakref
 
 import torch
 
 from ..device import resolve_device
-from .safetensors_io import SafetensorsFile, UnsupportedSafetensorsDtype
+from .safetensors_io import SafetensorsFile
 
 
 def _pin_exact(tensor):
-    """Pin ``tensor``'s own buffer in place, falling back to a copy when that fails."""
     if tensor.is_pinned() or not torch.cuda.is_available():
         return tensor
     nbytes = tensor.numel() * tensor.element_size()
-    try:
-        if nbytes > 0 and int(torch.cuda.cudart().cudaHostRegister(tensor.data_ptr(), nbytes, 0)) == 0:
-            weakref.finalize(tensor.untyped_storage(), torch.cuda.cudart().cudaHostUnregister, tensor.data_ptr())
-            return tensor
-    except Exception:
-        pass
+    if nbytes > 0 and int(torch.cuda.cudart().cudaHostRegister(tensor.data_ptr(), nbytes, 0)) == 0:
+        weakref.finalize(tensor.untyped_storage(), torch.cuda.cudart().cudaHostUnregister, tensor.data_ptr())
+        return tensor
     return tensor.pin_memory()
 
 
@@ -60,7 +52,6 @@ class SafetensorsCompatibleBinaryLoader:
 
 
 class SafetensorsLibraryLoader:
-    """Fallback for dtypes unknown to our reader, e.g. packed ``F4``/``F6``."""
 
     def __init__(self, path, device):
         from safetensors import safe_open
@@ -103,10 +94,7 @@ class DiskMap:
         if not path.endswith(".safetensors"):
             return SafetensorsCompatibleBinaryLoader(path, device=device)
         file = SafetensorsFile(path, device=device)
-        try:
-            for info in file.entries.values():
-                info.torch_dtype
-        except UnsupportedSafetensorsDtype:
+        if not file.supported:
             file.close()
             return SafetensorsLibraryLoader(path, device=device)
         return file
@@ -137,12 +125,6 @@ class DiskMap:
             file.close()
         self.files = []
 
-    def __del__(self):
-        try:
-            self.close()
-        except Exception:
-            pass
-
     def __len__(self):
         return len(self.rename_dict) if self.rename_dict is not None else len(self.name_map)
 
@@ -160,11 +142,7 @@ class DiskMap:
 
 
 class SliceDiskMap(DiskMap):
-    """DiskMap that reads only a requested row slice of selected keys.
-
-    For keys in ``slices`` (key -> (start, stop) on dim 0) it reads just that row
-    range; other keys read full like DiskMap.
-    """
+    """DiskMap that reads only a row range of the keys listed in ``slices``."""
 
     def __init__(self, path, device, slices, torch_dtype=None, state_dict_converter=None, buffer_size=10**9, *, pin_memory: bool = False):
         super().__init__(path, device, torch_dtype=torch_dtype, state_dict_converter=state_dict_converter, buffer_size=buffer_size, pin_memory=pin_memory)
@@ -179,7 +157,7 @@ class SliceDiskMap(DiskMap):
         sl_view = file.get_slice(renamed)
         if hasattr(sl_view, "__getitem__"):
             param = sl_view[start:stop]
-        else:  # non-safetensors loader: fall back to full read + slice
+        else:
             param = file.get_tensor(renamed)[start:stop]
         if self.torch_dtype is not None:
             param = param.to(self.torch_dtype)

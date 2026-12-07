@@ -30,10 +30,6 @@ DIFFSYNTH_MODEL_BASE_PATH="./path_to_my_models" python xxx.py
 
 注意力机制实现的方式，可以设置为 `customized_fa_kernel`、`flash_attention_4`、`flash_attention_3`、`flash_attention_2`、`sage_attention`、`xformers`、`torch`。若未设置这一环境变量，则按 `customized_fa_kernel`、`flash_attention_4`、`flash_attention_3`、`flash_attention_2`、`xformers`、`torch` 的顺序自动选择可用的实现。由于 Sage Attention 在梯度反向传播时存在较大误差，会导致训练效果变差，我们不会自动启用它，如需使用请显式设置 `sage_attention`。若取值未知或对应实现不可用，会抛出 `ValueError` 并列出当前可用的实现。详见 [`./core/attention.md`](../API_Reference/core/attention.md).
 
-## `DIFFSYNTH_DISK_MAP_BUFFER_SIZE`
-
-已废弃，仅为兼容性保留。`DiskMap` 不再缓存 Tensor，因此不存在需要刷新的缓存，这一环境变量不再影响内存占用或读取速度。它的含义是旧实现中累计读取的元素数阈值，默认是 1B（1000000000）。
-
 ## `DIFFSYNTH_PREFETCH_DEPTH`
 
 异步权重预取的深度（提前预取多少个模块），默认是 `1`，设为 `0` 可关闭。启用后，流式模块（未常驻 GPU 的层）在计算的同时，后续模块的权重由后台线程在独立设备 stream 上异步拷贝到 GPU，把权重搬运与计算重叠以隐藏拷贝耗时，适用于 CPU Offload 与 Disk Offload（Disk Offload 的盘读也在后台线程完成）。深度越大，在途副本越多，显存占用越高。设备后端不支持所需 stream/显存 API 时预取自动关闭并给出一次警告。
