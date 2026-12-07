@@ -41,6 +41,8 @@
 
 > 目前本项目的开发人员有限，大部分工作由 [Artiprocher](https://github.com/Artiprocher) 和 [mi804](https://github.com/mi804) 负责，因此新功能的开发进展会比较缓慢，issue 的回复和解决速度有限，我们对此感到非常抱歉，请各位开发者理解。
 
+- **2026年12月7日** 我们接入了 Vidu-S3，支持音频驱动人像动画与参考图视频编辑，涵盖 Mini bf16/INT8 与 Pro MoE 规格，采用 backbone + refiner 两级生成与 LightVAE 流式解码。详情请参考[文档](/docs/zh/Model_Details/Vidu-S3.md)和[示例代码](/examples/vidus3/)。
+
 - **2026年12月7日** 我们接入了 MAGI-2-preview，欢迎加入视频生成模型家族！支持文生音视频、图生音视频、两阶段 1080p 精修生成和低显存推理能力。详情请参考[文档](/docs/zh/Model_Details/MAGI-2-preview.md)和[示例代码](/examples/magi2/)。
 
 - **2026年11月23日** **DiffSynth-Studio 现已支持统一多 GPU 并行推理，覆盖大部分框架内模型。**在硬件条件充裕的前提下，充分释放 GPU 的潜力！请参考[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Pipeline_Usage/Parallel_Inference.html)。
@@ -373,6 +375,7 @@ DiffSynth-Studio 作为基础的模型框架，为主流 Diffusion 模型重新�
     - Stable Diffusion XL：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/Stable-Diffusion-XL.html)、[样例代码](/examples/stable_diffusion_xl/)
     - Stable Diffusion：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/Stable-Diffusion.html)、[样例代码](/examples/stable_diffusion/)
 - 视频生成
+    - Vidu-S3：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/Vidu-S3.html)、[样例代码](/examples/vidus3/)
     - MAGI-2-preview：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/MAGI-2-preview.html)、[样例代码](/examples/magi2/)
     - MiniMax-H3：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/MiniMax-H3.html)、[样例代码](/examples/minimax_h3/)
     - LingBot-Video：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/LingBot-Video.html)、[样例代码](/examples/lingbot_video/)

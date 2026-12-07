@@ -41,6 +41,8 @@ See also:
 
 > Currently, the development personnel of this project are limited, with most of the work handled by [Artiprocher](https://github.com/Artiprocher) and [mi804](https://github.com/mi804). Therefore, the progress of new feature development will be relatively slow, and the speed of responding to and resolving issues is limited. We apologize for this and ask developers to understand.
 
+- **December 7, 2026** We integrated Vidu-S3, supporting audio-driven avatar animation and reference-image video editing with Mini bf16/INT8 and Pro MoE variants, two-stage backbone + refiner generation, and LightVAE streaming decoding. For details, please refer to the [documentation](/docs/en/Model_Details/Vidu-S3.md) and [example code](/examples/vidus3/).
+
 - **December 7, 2026** We integrated MAGI-2-preview, welcome a new member to the video model family! Support includes text-to-audio-video generation, image-to-audio-video generation, two-stage 1080p refinement, and low VRAM inference. For details, please refer to the [documentation](/docs/en/Model_Details/MAGI-2-preview.md) and [example code](/examples/magi2/).
 
 - **November 23, 2026** **DiffSynth-Studio now supports unified multi-GPU parallel inference, covering most models within the framework.** Provided you have sufficient hardware resources, fully unleash the potential of your GPUs! Please refer to the [documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Pipeline_Usage/Parallel_Inference.html).
@@ -386,6 +388,7 @@ Model overview:
     - Stable Diffusion XL: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/Stable-Diffusion-XL.html), [Example code](/examples/stable_diffusion_xl/)
     - Stable Diffusion: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/Stable-Diffusion.html), [Example code](/examples/stable_diffusion/)
 - Video generation
+    - Vidu-S3: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/Vidu-S3.html), [Example code](/examples/vidus3/)
     - MAGI-2-preview: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/MAGI-2-preview.html), [Example code](/examples/magi2/)
     - MiniMax-H3: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/MiniMax-H3.html), [Example code](/examples/minimax_h3/)
     - LingBot-Video: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/LingBot-Video.html), [Example code](/examples/lingbot_video/)

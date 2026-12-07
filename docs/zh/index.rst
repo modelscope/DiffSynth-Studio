@@ -57,6 +57,7 @@
    Model_Details/MOSS-Image
    Model_Details/Fibo
    Model_Details/MAGI-2-preview
+   Model_Details/Vidu-S3
 
 .. toctree::
    :maxdepth: 2

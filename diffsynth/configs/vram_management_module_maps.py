@@ -679,6 +679,40 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
         "diffsynth.models.magi2_preview_dit.CoreMultiHeadMoE": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "diffsynth.models.magi2_preview_dit.ElementWiseFourierEmbed": "diffsynth.core.vram.layer_fast.FastAutoWrappedNonRecurseModule",
     },
+    "diffsynth.models.vidu_s3_dit.ViduS3DiT": {
+        "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",
+        "torch.nn.Embedding": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.vidu_s3_dit.RMSNorm": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.core.quant.backends.vidu.ViduInt8Linear": "diffsynth.core.vram.layers.AutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT": {
+        "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",
+        "torch.nn.Embedding": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.vidu_s3_moe_dit.RMSNorm": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.vidu_s3_moe_dit.GroupedBF16Linear": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.vidu_s3_moe_dit.GroupedW4A8Linear": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.core.quant.backends.vidu.ViduW4A8Linear": "diffsynth.core.vram.layers.AutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_refiner.ViduS3Refiner": {
+        "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",
+        "torch.nn.Conv3d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.Conv2d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.GroupNorm": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.vidu_s3_refiner.RMSNorm": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.core.quant.backends.vidu.ViduInt8Linear": "diffsynth.core.vram.layers.AutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_text_encoder.ViduS3TextEncoder": {
+        "diffsynth.models.vidu_s3_text_encoder.ViduS3TextEncoder": "diffsynth.core.vram.layers.AutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_wav2vec.ViduS3Wav2Vec": {
+        "diffsynth.models.vidu_s3_wav2vec.ViduS3Wav2Vec": "diffsynth.core.vram.layers.AutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_audio_vae.ViduS3AudioVAE": {
+        "diffsynth.models.vidu_s3_audio_vae.ViduS3AudioVAE": "diffsynth.core.vram.layers.AutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_light_vae.ViduS3LightVAE": {
+        "diffsynth.models.vidu_s3_light_vae.ViduS3LightVAE": "diffsynth.core.vram.layers.AutoWrappedModule",
+    },
 }
 
 def QwenImageTextEncoder_Module_Map_Updater():

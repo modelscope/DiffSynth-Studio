@@ -18,6 +18,8 @@ def is_deepspeed_zero3_enabled():
 
 def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, device="cpu", state_dict_converter=None, use_disk_map=False, module_map=None, vram_config=None, vram_limit=None, state_dict=None, quantize=None, fsdp=False, parallel_config=None, pin_memory=False):
     config = {} if config is None else config
+    if getattr(model_class, "preserve_checkpoint_dtype", False):
+        torch_dtype = None
     with ExitStack() as stack:
         for init_context in get_init_context(torch_dtype=torch_dtype, device=device):
             stack.enter_context(init_context)
@@ -48,7 +50,10 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             model.load_state_dict(state_dict, assign=True)
             model = enable_vram_management(model, module_map, vram_config=vram_config, disk_map=None, vram_limit=vram_limit)
         else:
-            disk_map = DiskMap(path, device, state_dict_converter=state_dict_converter, pin_memory=pin_memory)
+            if hasattr(model, "build_disk_map"):
+                disk_map = model.build_disk_map(path, device, state_dict_converter, pin_memory)
+            else:
+                disk_map = DiskMap(path, device, state_dict_converter=state_dict_converter, pin_memory=pin_memory)
             model = enable_vram_management(model, module_map, vram_config=vram_config, disk_map=disk_map, vram_limit=vram_limit)
     elif quantize is not None and module_map is not None:
         if "disk" in vram_config.values():
