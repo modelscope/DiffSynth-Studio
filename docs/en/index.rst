@@ -60,6 +60,7 @@ Welcome to DiffSynth-Studio's Documentation
    Model_Details/MAGI-2-preview
    Model_Details/Ming-Image
    Model_Details/HiUni
+   Model_Details/Vidu-S3
 
 .. toctree::
    :maxdepth: 2

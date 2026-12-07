@@ -75,6 +75,7 @@ graph LR;
 * [MAGI-2-preview](./Model_Details/MAGI-2-preview.md)
 * [Ming-Image](./Model_Details/Ming-Image.md)
 * [HiUni](./Model_Details/HiUni.md)
+* [Vidu-S3](./Model_Details/Vidu-S3.md)
 
 ## Section 3: 训练框架
 

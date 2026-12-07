@@ -11,6 +11,7 @@ from diffsynth.pipelines.vidu_s3 import ViduS3AvatarPipeline, ModelConfig
 from diffsynth.core.attention.registry import register_attention_implementation
 from diffsynth.utils.custom_ops import sage_attention_8bit
 from diffsynth.utils.data.audio_video import write_video_audio
+from modelscope import dataset_snapshot_download
 
 vram_config = {
     "offload_dtype": "disk", "offload_device": "disk",
@@ -38,6 +39,11 @@ pipe = ViduS3AvatarPipeline.from_pretrained(
         ModelConfig(model_id="Wan-AI/Wan2.2-TI2V-5B", origin_file_pattern="Wan2.2_VAE.pth", **vram_config),
     ],
     tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./", **vram_config),
+)
+dataset_snapshot_download(
+    dataset_id="DiffSynth-Studio/diffsynth_example_dataset",
+    local_dir="data/diffsynth_example_dataset",
+    allow_file_pattern="vidus3/Vidu-S3-Mini-IA2V/*",
 )
 prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-IA2V/avatar_example_prompt.json")
 first_frame = Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-IA2V/avatar_example_image.png")

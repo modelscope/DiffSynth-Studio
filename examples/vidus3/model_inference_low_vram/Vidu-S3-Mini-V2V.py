@@ -10,6 +10,7 @@ from diffsynth.pipelines.vidu_s3_editing import ViduS3EditingPipeline, ModelConf
 from diffsynth.core.attention.registry import register_attention_implementation
 from diffsynth.utils.custom_ops import sage_attention_8bit
 from diffsynth.utils.data.audio_video import write_video_audio
+from modelscope import dataset_snapshot_download
 
 vram_config = {
     "offload_dtype": "disk", "offload_device": "disk",
@@ -30,6 +31,11 @@ pipe = ViduS3EditingPipeline.from_pretrained(
         ModelConfig(model_id="Wan-AI/Wan2.2-TI2V-5B", origin_file_pattern="Wan2.2_VAE.pth", **vram_config),
     ],
     tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./", **vram_config),
+)
+dataset_snapshot_download(
+    dataset_id="DiffSynth-Studio/diffsynth_example_dataset",
+    local_dir="data/diffsynth_example_dataset",
+    allow_file_pattern="vidus3/Vidu-S3-Mini-V2V/*",
 )
 prompt = open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_prompt.txt").read()
 video_data = VideoData("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_source.mp4")
