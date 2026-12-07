@@ -5,7 +5,7 @@ from typing_extensions import Literal
 
 class FlowMatchScheduler():
 
-    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo", "HiUni", "Ming-Image", "MAGI-2"] = "FLUX.1"):
+    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo", "HiUni", "Ming-Image", "MAGI-2", "Vidu-S3"] = "FLUX.1"):
         self.set_timesteps_fn = {
             "FLUX.1": FlowMatchScheduler.set_timesteps_flux,
             "Wan": FlowMatchScheduler.set_timesteps_wan,
@@ -33,6 +33,7 @@ class FlowMatchScheduler():
             "HiUni": FlowMatchScheduler.set_timesteps_hiuni,
             "Ming-Image": FlowMatchScheduler.set_timesteps_ming_image,
             "MAGI-2": FlowMatchScheduler.set_timesteps_magi2,
+            "Vidu-S3": FlowMatchScheduler.set_timesteps_vidu_s3,
         }.get(template, FlowMatchScheduler.set_timesteps_flux)
         self.num_train_timesteps = 1000
 
@@ -447,6 +448,19 @@ class FlowMatchScheduler():
     def set_timesteps_minimax_music3(num_inference_steps=30, denoising_strength=1.0):
         num_train_timesteps = 1000
         sigmas = torch.linspace(denoising_strength, denoising_strength / num_inference_steps, num_inference_steps)
+        timesteps = sigmas * num_train_timesteps
+        return sigmas, timesteps
+
+
+    @staticmethod
+    def set_timesteps_vidu_s3(num_inference_steps=3, denoising_strength=1.0, special_case="avatar"):
+        num_train_timesteps = 1000
+        if special_case == "editing":
+            sigmas = torch.Tensor([1.0, 0.75, 0.0])
+        elif special_case == "refiner":
+            sigmas = torch.Tensor([0.5, 0.0])
+        else:
+            sigmas = torch.Tensor([1.0, 0.953125, 0.75, 0.0])
         timesteps = sigmas * num_train_timesteps
         return sigmas, timesteps
 

@@ -41,6 +41,8 @@
 
 > 目前本项目的开发人员有限，大部分工作由 [Artiprocher](https://github.com/Artiprocher) 和 [mi804](https://github.com/mi804) 负责，因此新功能的开发进展会比较缓慢，issue 的回复和解决速度有限，我们对此感到非常抱歉，请各位开发者理解。
 
+- **2026年12月8日** Vidu-S3 开源，欢迎加入视频生成模型家族！支持音频驱动人像动画（Avatar）与参考图引导视频编辑（Editing），并提供低显存推理能力。详情请参考[文档](/docs/zh/Model_Details/Vidu-S3.md)和[示例代码](/examples/vidu_s3/)。
+
 - **2026年12月7日** 我们接入了 MAGI-2-preview，欢迎加入视频生成模型家族！支持文生音视频、图生音视频、两阶段 1080p 精修生成和低显存推理能力。详情请参考[文档](/docs/zh/Model_Details/MAGI-2-preview.md)和[示例代码](/examples/magi2/)。
 
 - **2026年11月27日** 我们已支持 [HiUni](https://modelscope.cn/models/ernie-research/HiUni)，这是 ERNIE Research 开源的统一多模态小模型，**同一个 checkpoint** 即可完成图像理解、文生图与指令图像编辑，轻量的像素空间扩散头直接以像素生成图像，无需 VAE。我们提供了推理、低显存推理与训练支持。详情请参考[文档](/docs/zh/Model_Details/HiUni.md)和[示例代码](/examples/hiuni/)。
@@ -380,6 +382,7 @@ DiffSynth-Studio 作为基础的模型框架，为主流 Diffusion 模型重新�
     - Stable Diffusion XL：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/Stable-Diffusion-XL.html)、[样例代码](/examples/stable_diffusion_xl/)
     - Stable Diffusion：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/Stable-Diffusion.html)、[样例代码](/examples/stable_diffusion/)
 - 视频生成
+    - Vidu-S3：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/Vidu-S3.html)、[样例代码](/examples/vidu_s3/)
     - MAGI-2-preview：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/MAGI-2-preview.html)、[样例代码](/examples/magi2/)
     - MiniMax-H3：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/MiniMax-H3.html)、[样例代码](/examples/minimax_h3/)
     - LingBot-Video：[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Model_Details/LingBot-Video.html)、[样例代码](/examples/lingbot_video/)
@@ -645,6 +648,10 @@ https://github.com/Artiprocher/DiffSynth-Studio/assets/35051019/59fb2f7b-8de0-44
 
 | 基础架构 | 模型 ID | 推理 | 低显存推理 | 并行推理 | 全量训练 | 全量训练后验证 | LoRA 训练 | LoRA 训练后验证 |
 |-|-|-|-|-|-|-|-|-|
+| Vidu-S3 | [GensPI/Vidu-S3: Avatar-Mini bf16](https://huggingface.co/GensPI/Vidu-S3) | [code](/examples/vidu_s3/model_inference/Vidu-S3-Mini-IA2V.py) | [code](/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-IA2V.py) | - | - | - | - | - |
+| Vidu-S3 | [GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3) | [code](/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-IA2V.py) | [code](/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-IA2V.py) | - | - | - | - | - |
+| Vidu-S3 | [GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3) | [code](/examples/vidu_s3/model_inference/Vidu-S3-Mini-V2V.py) | [code](/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-V2V.py) | - | - | - | - | - |
+| Vidu-S3 | [GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3) | [code](/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-V2V.py) | [code](/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-V2V.py) | - | - | - | - | - |
 | MAGI-2 | [sand-ai/MAGI-2-preview](https://www.modelscope.cn/models/sand-ai/MAGI-2-preview) | [code](/examples/magi2/model_inference/MAGI-2-preview.py) | [code](/examples/magi2/model_inference_low_vram/MAGI-2-preview.py) | - | - | - | - | - |
 | HiUni | [ernie-research/HiUni](https://modelscope.cn/models/ernie-research/HiUni) | [code](/examples/hiuni/model_inference/HiUni.py) | [code](/examples/hiuni/model_inference_low_vram/HiUni.py) | - | [code](/examples/hiuni/model_training/full/HiUni.sh) | [code](/examples/hiuni/model_training/validate_full/HiUni.py) | [code](/examples/hiuni/model_training/lora/HiUni.sh) | [code](/examples/hiuni/model_training/validate_lora/HiUni.py) |
 | Ming-Image | [inclusionAI/Ming-Image-0.2-Design](https://www.modelscope.cn/models/inclusionAI/Ming-Image-0.2-Design) | [code](/examples/ming_image/model_inference/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_inference_low_vram/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_inference_parallel/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_training/full/Ming-Image-0.2-Design.sh) | [code](/examples/ming_image/model_training/validate_full/Ming-Image-0.2-Design.py) | [code](/examples/ming_image/model_training/lora/Ming-Image-0.2-Design.sh) | [code](/examples/ming_image/model_training/validate_lora/Ming-Image-0.2-Design.py) |
