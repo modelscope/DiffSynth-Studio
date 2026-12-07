@@ -127,7 +127,7 @@ class ViduS3EditingPipeline(BasePipeline):
         latents = []
         for chunk in progress_bar_cmd(range(chunks), desc="Editing backbone"):
             prefill = chunk == 0
-            source_frame, pos, height, width, device, dtype = prepare_editing_chunk(dit, chunk, prefill, self.device, self.torch_dtype, **inputs)
+            source_frame, pos, height, width, device, dtype = prepare_editing_chunk(dit, chunk, prefill, self.torch_dtype, **inputs)
             noise = inputs["noise"]
             video = noise[chunk * height * width: (chunk + 1) * height * width].to(device)
             for progress_id in range(len(self.scheduler.timesteps) - 1):
@@ -242,7 +242,8 @@ class ViduS3EditingUnit_NoiseInitializer(PipelineUnit):
         return {"noise": noise}
 
 
-def prepare_editing_chunk(dit, chunk, prefill, device, dtype, grid, source_latent, reference_latents, captions, **kwargs):
+def prepare_editing_chunk(dit, chunk, prefill, dtype, noise, grid, source_latent, reference_latents, captions, **kwargs):
+    device = noise.device
     dit.ensure_precomputed(device)
     height, width = grid
     head_dim = dit.patch_embed[0].out_features // dit.num_heads

@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_rotary, ExpertRouting, dispatch, combine, grouped_bf16_linear, grouped_w4a8_linear
 from ..core.attention import attention_forward
-from .vidu_s3_dit import AdaLN, TimestepEmbedding, CaptionEmbedding, sequence_counts, split_sequence, gather_sequence, sequence_to_heads, heads_to_sequence
+from .vidu_s3_dit import AdaLN, TimestepEmbedding, CaptionEmbedding, sequence_counts, split_sequence, gather_sequence, heads_to_sequence
 from ..core.quant.backends.vidu import ViduW4A8Linear
 
 
@@ -1067,8 +1067,6 @@ class ViduS3MoEDiT(nn.Module):
 
 
 class TPMergeDiskMap:
-    """Disk offload 逐层读取时合并 TP4 分片（bf16 Pro），零额外磁盘。"""
-
     def __init__(self, path, device, model, state_dict_converter=None, pin_memory=False):
         from ..core.vram.disk_map import DiskMap
         self._map = DiskMap(path, device, state_dict_converter=state_dict_converter, pin_memory=pin_memory)

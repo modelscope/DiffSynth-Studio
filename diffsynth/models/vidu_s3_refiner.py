@@ -6,7 +6,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .vidu_s3_kernels import apply_rotary, refiner_affine, refiner_swiglu, video_rotary, temporal_rotary
-from .vidu_s3_dit import GatedMLP, TimestepEmbedding, sequence_counts, split_sequence, gather_sequence, sequence_to_heads, heads_to_sequence
+from .vidu_s3_dit import GatedMLP, TimestepEmbedding, sequence_counts, gather_sequence, sequence_to_heads, heads_to_sequence
 from ..core.attention import attention_forward
 from ..core.quant.backends.vidu import ViduInt8Linear
 

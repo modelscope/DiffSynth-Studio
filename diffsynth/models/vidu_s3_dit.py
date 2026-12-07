@@ -12,7 +12,7 @@ import torch.distributed as dist
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_rotary
+from .vidu_s3_kernels import RotaryPhases, apply_rotary
 from ..core.attention import attention_forward
 from ..core.quant.backends.vidu import ViduInt8Linear
 

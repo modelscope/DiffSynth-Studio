@@ -127,7 +127,7 @@ class ViduS3AvatarPipeline(BasePipeline):
         for chunk in progress_bar_cmd(range(chunks), desc="Avatar backbone"):
             prefill = chunk == 0
             conditions, video_rope, history_rope, new_audio, frames, height, width, device, dtype = \
-                prepare_avatar_chunk(dit, chunk, prefill, cache, self.device, self.torch_dtype, **inputs)
+                prepare_avatar_chunk(dit, chunk, prefill, cache, self.torch_dtype, **inputs)
             if prefill:
                 video = inputs["head_latent"][0, :, 0].flatten(1).T.to(device, dtype)
                 _, new_video = model_fn_vidu_s3(dit, video, 0, conditions, cache, video_rope, history_rope, True)
@@ -185,7 +185,7 @@ class ViduS3AvatarPipeline(BasePipeline):
         for chunk in progress_bar_cmd(range(chunks), desc="Avatar MoE backbone"):
             prefill = chunk == 0
             prompt, audio, refs, caption_cache, height, width = prepare_avatar_moe_chunk(
-                dit, chunk, prefill, self.device, self.torch_dtype, **inputs)
+                dit, chunk, prefill, self.torch_dtype, **inputs)
             if prefill:
                 model_fn_vidu_s3_moe(dit, inputs["head_latent"], prompt, 0.0, audio, refs, True, caption_cache)
                 video = inputs["head_latent"]
@@ -364,7 +364,8 @@ class ViduS3AvatarUnit_NoiseInitializer(PipelineUnit):
         return {"noise": noise}
 
 
-def prepare_avatar_chunk(dit, chunk, prefill, cache, device, dtype, grid, captions, audio_ref, speech_cond, reference_latents=(), **kwargs):
+def prepare_avatar_chunk(dit, chunk, prefill, cache, dtype, noise, grid, captions, audio_ref, speech_cond, reference_latents=(), **kwargs):
+    device = noise.device
     frames = 1 if prefill else BODY_FRAMES
     prompt_time = max(0, chunk - 1) * 0.5
     seg_index = 0
@@ -414,7 +415,7 @@ def model_fn_vidu_s3(dit, video, step, conditions, cache, video_rope, history_ro
     return dit(video, step, conditions, cache, video_rope, history_rope, write=write)
 
 
-def prepare_avatar_moe_chunk(dit, chunk, prefill, device, dtype, grid, captions, audio_ref, speech_cond, reference_latents=(), **kwargs):
+def prepare_avatar_moe_chunk(dit, chunk, prefill, dtype, grid, captions, audio_ref, speech_cond, reference_latents=(), **kwargs):
     refs = dit.prepare_references(reference_latents, 3)
     prompt_time = max(0, chunk - 1) * 0.5
     seg_index = 0
