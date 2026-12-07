@@ -30,6 +30,5 @@ reference_images = [
     Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_subject.webp"),
     Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_background.png"),
 ]
-frames = pipe(prompt=prompt, video=video, reference_images=reference_images, seed=42)
-images = [Image.fromarray(((f.permute(1, 2, 0).clamp(-1, 1) + 1) * 127.5).to(torch.uint8).numpy()) for f in frames]
+images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42)
 write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Pro-W4A8-V2V.mp4", fps=24)

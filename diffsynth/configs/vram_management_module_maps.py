@@ -702,7 +702,9 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
         "diffsynth.core.quant.backends.vidu.ViduInt8Linear": "diffsynth.core.vram.layers.AutoWrappedModule",
     },
     "diffsynth.models.vidu_s3_text_encoder.ViduS3TextEncoder": {
-        "diffsynth.models.vidu_s3_text_encoder.ViduS3TextEncoder": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",
+        "torch.nn.Embedding": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "transformers.models.t5gemma.modeling_t5gemma.T5GemmaRMSNorm": "diffsynth.core.vram.layers.AutoWrappedModule",
     },
     "diffsynth.models.vidu_s3_wav2vec.ViduS3Wav2Vec": {
         "diffsynth.models.vidu_s3_wav2vec.ViduS3Wav2Vec": "diffsynth.core.vram.layers.AutoWrappedModule",
@@ -711,7 +713,13 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
         "diffsynth.models.vidu_s3_audio_vae.ViduS3AudioVAE": "diffsynth.core.vram.layers.AutoWrappedModule",
     },
     "diffsynth.models.vidu_s3_light_vae.ViduS3LightVAE": {
-        "diffsynth.models.vidu_s3_light_vae.ViduS3LightVAE": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",
+        "torch.nn.Conv2d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.wan_video_vae.RMS_norm": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.wan_video_vae.CausalConv3d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "diffsynth.models.wan_video_vae.Upsample": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.SiLU": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.Dropout": "diffsynth.core.vram.layers.AutoWrappedModule",
     },
 }
 

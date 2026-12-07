@@ -47,9 +47,8 @@ prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidus3/Vidu
 first_frame = Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-IA2V/avatar_example_image.png")
 audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-IA2V/avatar_example_audio.wav", resample=True, resample_rate=48000)
 audio = convert_to_stereo(audio).unsqueeze(0)
-frames = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, audio=audio, duration=60.0, seed=42)
-images = [Image.fromarray(((f.permute(1, 2, 0).clamp(-1, 1) + 1) * 127.5).to(torch.uint8).numpy()) for f in frames]
-mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :frames.shape[0] * 2000]
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, audio=audio, duration=60.0, seed=42)
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
 write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-IA2V.mp4", fps=24, audio_sample_rate=48000)
 ```
 
@@ -87,7 +86,7 @@ def load_timeline(path):
 
 pipe = ViduS3AvatarPipeline.from_pretrained(torch_dtype=torch.bfloat16, model_configs=[...], tokenizer_config=...)
 prompts, time_ranges = load_timeline("avatar_example_prompt.json")
-frames = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, audio=audio, duration=60.0, seed=42)
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, audio=audio, duration=60.0, seed=42)
 ```
 
 输入参数：
@@ -127,8 +126,7 @@ reference_images = [
     Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_subject.webp"),
     Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_background.png"),
 ]
-frames = pipe(prompt=prompt, video=video, reference_images=reference_images, seed=42)
-images = [Image.fromarray(((f.permute(1, 2, 0).clamp(-1, 1) + 1) * 127.5).to(torch.uint8).numpy()) for f in frames]
+images = pipe(prompt=prompt, video=video, reference_images=reference_images, seed=42)
 write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-V2V.mp4", fps=24)
 ```
 

@@ -1988,14 +1988,16 @@ vidu_s3_series = [
         "model_hash": "546174e7cf29b5d23b0b4823c7746037",
         "model_name": "vidu_s3_dit",
         "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
-        "extra_kwargs": {"quantized": True},
+        "extra_kwargs": {},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
     },
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-mini/backbone/quantized/model-*.safetensors")
         "model_hash": "f519985400a4dc1c97431d9a0709bbba",
         "model_name": "vidu_s3_dit",
         "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
-        "extra_kwargs": {"quantized": True, "task": "editing", "reference_embeddings": 0},
+        "extra_kwargs": {"task": "editing", "reference_embeddings": 0},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
     },
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-pro/backbone/bf16/model-*.safetensors")
@@ -2010,6 +2012,7 @@ vidu_s3_series = [
         "model_name": "vidu_s3_moe_dit",
         "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
         "extra_kwargs": {"task": "avatar", "gemm_backend": "w4a8"},
+        "quant_config": {"method": "vidu_w4a8", "load_prequantized": True, "target_modules": []},
     },
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-pro/backbone/bf16/model-*.safetensors")
@@ -2024,12 +2027,14 @@ vidu_s3_series = [
         "model_name": "vidu_s3_moe_dit",
         "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
         "extra_kwargs": {"task": "editing", "gemm_backend": "w4a8", "reference_embeddings": 0, "dac_channels": 0, "speech_channels": 0, "rope_interpolate_factor": 1.0},
+        "quant_config": {"method": "vidu_w4a8", "load_prequantized": True, "target_modules": []},
     },
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/avatar/quantized/model-*.safetensors")
         "model_hash": "76a28fceeeec3252059f19de8889e836",
         "model_name": "vidu_s3_refiner",
         "model_class": "diffsynth.models.vidu_s3_refiner.ViduS3Refiner",
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
     },
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/editing/quantized/model-*.safetensors")
@@ -2037,6 +2042,7 @@ vidu_s3_series = [
         "model_name": "vidu_s3_refiner",
         "model_class": "diffsynth.models.vidu_s3_refiner.ViduS3Refiner",
         "extra_kwargs": {"task": "editing", "dac_channels": 0, "rope_interpolate_factor": 1.0},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
     },
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-mini/backbone/bf16/model-*.safetensors")

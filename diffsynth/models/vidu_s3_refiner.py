@@ -6,20 +6,9 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .vidu_s3_kernels import apply_rotary, refiner_affine, refiner_swiglu, video_rotary, temporal_rotary
-from .vidu_s3_attention import sage_attention
 from .vidu_s3_dit import GatedMLP, TimestepEmbedding, sequence_counts, split_sequence, gather_sequence, sequence_to_heads, heads_to_sequence
+from ..core.attention import attention_forward
 from ..core.quant.backends.vidu import ViduInt8Linear
-
-
-def vidu_sage_attention_hnd(q, k, v):
-    from ..core.attention import attention_forward
-    from ..core.attention.common import rearrange_qkv, rearrange_out
-    def local(q, k, v, q_pattern, k_pattern, v_pattern, out_pattern, **kwargs):
-        q, k, v = rearrange_qkv(q, k, v, q_pattern, k_pattern, v_pattern, "b n s d", None)
-        out = sage_attention(q, k, v, tensor_layout="HND")
-        return rearrange_out(out, out_pattern, "b n s d", None)
-    return attention_forward(q, k, v, q_pattern="b n s d", k_pattern="b n s d", v_pattern="b n s d",
-                             out_pattern="b n s d", customized_attention_forward=local)
 
 
 class RMSNorm(nn.Module):
@@ -114,7 +103,7 @@ class RefinerAttention(nn.Module):
             aq = apply_rotary(self.a_q_layernorm(aq.float()), audio_rope, output_dtype=aq.dtype)
             ak = apply_rotary(self.a_k_layernorm(ak.float()), audio_rope, output_dtype=ak.dtype)
             q, k, v = torch.cat((q, aq), dim=2), torch.cat((k, ak), dim=2), torch.cat((v, av), dim=2)
-        out = vidu_sage_attention_hnd(q, k, v).permute(2, 1, 0, 3)
+        out = attention_forward(q, k, v).permute(2, 1, 0, 3)
         if audio is None:
             return self.project_output(out, self.x_proj, video_counts), None
         x_out, a_out = out.split((sum(video_counts), sum(audio_counts)))
@@ -219,6 +208,8 @@ class SpatialUpsampler(nn.Module):
         return F.pixel_shuffle(self.conv(x), 2)
 
 
+# TODO: the upscaler is designed to run in fp32, but VRAM management casts its weights to bf16.
+# Add a resident-fp32 mode (exclude the upscaler from VRAM casting) to preserve fp32 numerics.
 class LatentUpscaler(nn.Module):
     def __init__(self, in_channels: int, channels: int, blocks: int):
         super().__init__()
@@ -261,7 +252,7 @@ class ViduS3Refiner(nn.Module):
         dac_channels=64,
         rope_interpolate_factor=8.333333333333334,
         task="avatar",
-        quantized=True,
+        quantized=False,
         dtype=torch.bfloat16,
     ):
         super().__init__()
@@ -301,28 +292,14 @@ class ViduS3Refiner(nn.Module):
             self.upscaler.load_state_dict({k: v.to(device=dev) for k, v in self._upscaler_master.items()}, assign=True)
         return self
 
-    def ensure_precomputed(self):
+    def ensure_precomputed(self, device):
         if self._adaln_precomputed:
             return
-        device = self.patch_embed[0].weight.device
-        mods = [self.timestep_embed, self.final_layer.adaln_modulation]
+        embeddings = tuple(self.timestep_embed(torch.tensor([time], dtype=self.dtype, device=device))
+                           for time in (0.0, 0.5))
         for block in self.vidu_blocks:
-            mods += [m for m in (block.x_adamod, block.a_adamod) if m is not None]
-        for m in mods:
-            m.to("cpu")
-        with torch.no_grad(), torch.autocast("cpu", enabled=False):
-            embeddings = tuple(self.timestep_embed(torch.tensor([time], dtype=self.dtype)) for time in (0.0, 0.5))
-            for block in self.vidu_blocks:
-                block.precompute_adaln(embeddings)
-            self.final_layer.precompute_adaln(embeddings)
-        for m in mods:
-            m.to(device)
-        for block in self.vidu_blocks:
-            for name in ("x_modulation", "a_modulation"):
-                buf = block._buffers.get(name)
-                if buf is not None:
-                    block._buffers[name] = buf.to(device)
-        self.final_layer._buffers["scale"] = self.final_layer.scale.to(device)
+            block.precompute_adaln(embeddings)
+        self.final_layer.precompute_adaln(embeddings)
         self._adaln_precomputed = True
 
     def prepare_positions(self, state, audio_ref):
@@ -341,7 +318,7 @@ class ViduS3Refiner(nn.Module):
         return selector, video_rope, audio_rope
 
     def forward_with_positions(self, state, audio_ref, positions):
-        self.ensure_precomputed()
+        self.ensure_precomputed(state.device)
         batch, _, frames, height, width = state.shape
         selector, video_rope, audio_rope = positions
         video = state.permute(2, 3, 4, 0, 1).flatten(0, 2).to(self.dtype)

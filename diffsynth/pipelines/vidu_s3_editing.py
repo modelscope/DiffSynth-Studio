@@ -1,4 +1,6 @@
+import hashlib
 import math
+from collections.abc import Callable
 
 import torch
 import torch.nn.functional as F
@@ -16,10 +18,7 @@ from ..models.vidu_s3_text_encoder import ViduS3TextEncoder
 from ..models.vidu_s3_light_vae import ViduS3LightVAE
 from ..models.wan_video_vae import WanVideoVAE38
 from ..models.vidu_s3_kernels import video_rotary, temporal_rotary
-from .vidu_s3 import (
-    ViduS3AvatarPipeline, ViduS3AvatarUnit_InputImageEmbedder, ViduS3AvatarUnit_PromptEmbedder,
-    model_fn_vidu_s3_refiner,
-)
+from .vidu_s3 import ViduS3AvatarUnit_InputImageEmbedder, ViduS3AvatarUnit_PromptEmbedder
 
 
 def editing_resolution(area, width, height):
@@ -40,7 +39,7 @@ class ViduS3EditingPipeline(BasePipeline):
         self.light_vae: ViduS3LightVAE = None
         self.tokenizer = None
         self.in_iteration_models = ("dit",)
-        self.in_iteration_models_refiner = ("refiner_dit",)
+        self.in_iteration_models_refiner = ("refiner_dit", "light_vae", "vae")
         self.units = [
             ViduS3EditingUnit_ShapeChecker(),
             ViduS3EditingUnit_PromptEmbedder(),
@@ -49,7 +48,7 @@ class ViduS3EditingPipeline(BasePipeline):
             ViduS3EditingUnit_ReferenceEmbedder(),
         ]
         self.model_fn = model_fn_vidu_s3_editing
-        self.model_fn_refiner = model_fn_vidu_s3_refiner
+        self.model_fn_refiner = model_fn_vidu_s3_editing_refiner
         self.compilable_models = ["dit", "refiner_dit"]
         self.fps = 24
 
@@ -77,18 +76,18 @@ class ViduS3EditingPipeline(BasePipeline):
         pipe.vram_management_enabled = pipe.check_vram_management_state()
         return pipe
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def __call__(
         self,
-        prompt="",
-        video=None,
-        reference_images=None,
-        num_frames=None,
-        height=512,
-        width=512,
-        seed=42,
-        rand_device="cpu",
-        progress_bar_cmd=tqdm,
+        prompt: str,
+        video: torch.Tensor,
+        reference_images: list[Image.Image] | None = None,
+        num_frames: int | None = None,
+        height: int = 512,
+        width: int = 512,
+        seed: int = 42,
+        rand_device: str = "cpu",
+        progress_bar_cmd: Callable = tqdm,
     ):
         inputs_shared = {
             "prompt": prompt, "video": video, "reference_images": reference_images,
@@ -98,49 +97,82 @@ class ViduS3EditingPipeline(BasePipeline):
         inputs_posi, inputs_nega = {}, {}
         for unit in self.units:
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
-        latents = self.generate_editing(inputs_shared, progress_bar_cmd)
-        frames = ViduS3AvatarPipeline.refine_and_decode(self, inputs_shared, latents, progress_bar_cmd, task="editing")
+        if isinstance(self.dit, ViduS3MoEDiT):
+            latents = self.generate_editing_moe(inputs_shared, progress_bar_cmd)
+        else:
+            latents = self.generate_editing(inputs_shared, progress_bar_cmd)
+        frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
         return frames
+
+    def refine_and_decode(self, inputs, latents, progress_bar_cmd):
+        refiner = self.refiner_dit
+        refiner.reset()
+        light_vae = self.light_vae
+        self.load_models_to_device(self.in_iteration_models_refiner)
+        device = self.device
+        self.scheduler_refiner.set_timesteps(special_case="refiner")
+        reference = None
+        start = 0
+        decoded = []
+        for index, window in enumerate(progress_bar_cmd(latents, desc="Refiner")):
+            refined = model_fn_vidu_s3_editing_refiner(refiner, window, reference, start, inputs["seed"])
+            frames = light_vae.decode_streaming_chunk(refined.to(device=device, dtype=torch.bfloat16))
+            frames = frames.float().clamp_(-1, 1).squeeze(0).permute(1, 0, 2, 3).contiguous()
+            if index + 1 < len(latents):
+                reference = self.vae.encode([frames[-1:].permute(1, 0, 2, 3).to(dtype=torch.bfloat16)], device=self.device)
+            decoded.append(frames.cpu())
+            start += window.shape[2]
+        light_vae.decode_streaming_finish()
+        return self.vae_output_to_video(torch.cat(decoded), pattern="T C H W")
 
     def generate_editing(self, inputs, progress_bar_cmd):
         dit = self.dit
         dit.reset()
-        if isinstance(dit, ViduS3MoEDiT):
-            return self.generate_editing_moe(inputs, progress_bar_cmd)
-        sigmas, timesteps = self.scheduler.set_timesteps_fn(special_case="editing")
-        self.scheduler.sigmas, self.scheduler.timesteps = sigmas, timesteps
-        source = inputs["source_latent"]
-        grid = inputs["grid"]
-        refs = inputs["reference_latents"]
-        caption = dit.prepare_caption(inputs["captions"][0]["hidden"], inputs["captions"][0]["mask"], True)
-        noise = inputs["noise"]
-        chunks = source.shape[2]
+        self.scheduler.set_timesteps(special_case="editing")
+        self.load_models_to_device(self.in_iteration_models)
+        chunks = inputs["source_latent"].shape[2]
         latents = []
         for chunk in progress_bar_cmd(range(chunks), desc="Editing backbone"):
             prefill = chunk == 0
-            latents_chunk = model_fn_vidu_s3_editing(
-                self, dit, chunk, prefill, grid, caption, source, refs, noise, sigmas, timesteps,
-            )
-            latents.append(latents_chunk)
+            source_frame, pos, height, width, device, dtype = prepare_editing_chunk(dit, chunk, prefill, self.torch_dtype, **inputs)
+            noise = inputs["noise"]
+            video = noise[chunk * height * width: (chunk + 1) * height * width].to(device)
+            for progress_id in range(len(self.scheduler.timesteps) - 1):
+                step = len(dit.timesteps) - 1 - progress_id
+                velocity, current = model_fn_vidu_s3_editing(dit, video.to(dtype), source_frame, step, pos, dit.editing_cache,
+                                                             chunk < dit.sink_chunks, step == 1)
+                video = self.step(self.scheduler, video, progress_id, velocity)
+            cache = (*dit.editing_cache, current)
+            if len(cache) > dit.sink_chunks + dit.window_chunks:
+                cache = cache[:dit.sink_chunks] + cache[-dit.window_chunks:]
+            dit.editing_cache = cache
+            latents.append(video.T.reshape(1, 48, 1, height, width).contiguous())
         return latents
 
     def generate_editing_moe(self, inputs, progress_bar_cmd):
         dit = self.dit
-        source = inputs["source_latent"]
-        grid = inputs["grid"]
-        dit.grid = grid
-        refs = dit.prepare_references(inputs["reference_latents"], 2)
-        dit.references = refs
-        prompt = dit.prepare_caption(inputs["captions"][0]["hidden"], inputs["captions"][0]["mask"])
-        dit.prompt = prompt
-        noise = inputs["noise"]
-        chunks = source.shape[2]
+        dit.reset()
+        height, width = inputs["grid"]
+        dit.grid = inputs["grid"]
+        dit.references = dit.prepare_references(inputs["reference_latents"], 2)
+        dit.prompt = dit.prepare_caption(inputs["captions"][0]["hidden"], inputs["captions"][0]["mask"])
+        chunks = inputs["source_latent"].shape[2]
         latents = []
         for chunk in progress_bar_cmd(range(chunks), desc="Editing MoE backbone"):
-            video = model_fn_vidu_s3_editing_moe(
-                self, dit, chunk, grid, prompt, source, refs, noise,
-            )
-            latents.append(video)
+            source_frame = inputs["source_latent"][:, :, chunk].unsqueeze(2).to(self.device, torch.float32)
+            chunk_noise = inputs["noise"][chunk * height * width: (chunk + 1) * height * width]
+            video = chunk_noise.to(self.device).reshape(1, 1, height, width, 48).permute(0, 4, 1, 2, 3)
+            window = None
+            if len(dit.timesteps) > 2:
+                window = EditingWindow(
+                    dit.editing_positions(1, height, width, len(dit.history[0])),
+                    dit.history, tuple({} for _ in dit.history),
+                )
+            for evaluation, (t, next_t) in enumerate(zip(dit.timesteps[:0:-1], dit.timesteps[-2::-1])):
+                step_source = None if window is not None and evaluation > 0 else source_frame
+                velocity = model_fn_vidu_s3_editing_moe(dit, video, dit.prompt, t, step_source, dit.references, next_t == 0.0, window)
+                video = video + (next_t - t) * velocity
+            latents.append(video.contiguous())
         return latents
 
 
@@ -185,7 +217,7 @@ class ViduS3EditingUnit_InputVideoEmbedder(PipelineUnit):
         n = pixels.shape[2]
         if n < num_frames:
             pixels = torch.cat([pixels, pixels[:, :, -1:].expand(-1, -1, num_frames - n, -1, -1)], dim=2)
-        return {"source_latent": pipe.vae.encode([pixels[0].to(dtype=torch.bfloat16)], device=pipe.device).cpu()}
+        return {"source_latent": pipe.vae.encode([pixels[0].to(dtype=torch.bfloat16)], device=pipe.device)}
 
 
 class ViduS3EditingUnit_ReferenceEmbedder(PipelineUnit):
@@ -200,9 +232,9 @@ class ViduS3EditingUnit_ReferenceEmbedder(PipelineUnit):
             raise ValueError("Editing requires one or two reference images")
         ref_latents = []
         for r in refs:
-            rw, rh = r.size if isinstance(r, Image.Image) else (r.shape[-1], r.shape[-2])
+            rw, rh = r.size
             r_height, r_width = editing_resolution(height * width, rw, rh)
-            ref_latents.append(pipe.vae.encode([ViduS3AvatarUnit_InputImageEmbedder.load_image_tensor(pipe, r, r_height, r_width, resample=Image.BILINEAR)[0].to(dtype=torch.bfloat16)], device=pipe.device).cpu())
+            ref_latents.append(pipe.vae.encode([ViduS3AvatarUnit_InputImageEmbedder.load_image_tensor(pipe, r, r_height, r_width, resample=Image.BILINEAR)[0].to(dtype=torch.bfloat16)], device=pipe.device))
         return {"reference_latents": tuple(ref_latents)}
 
 
@@ -214,26 +246,25 @@ class ViduS3EditingUnit_NoiseInitializer(PipelineUnit):
         height, width = grid
         latent_frames = 1 + (num_frames - 1) // 4
         shape = (latent_frames * height * width, 48)
-        noise = pipe.generate_noise(shape, seed=seed, rand_device="cpu",
-                                    rand_torch_dtype=torch.float32, device="cpu", torch_dtype=torch.float32)
+        noise = pipe.generate_noise(shape, seed=seed, rand_device=rand_device, rand_torch_dtype=torch.float32,
+                                    device=pipe.device, torch_dtype=torch.float32)
         return {"noise": noise}
 
 
-def model_fn_vidu_s3_editing(pipe, dit, chunk, prefill, grid, caption, source, refs, noise, sigmas, timesteps):
-    dit.ensure_precomputed()
-    device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else next(dit.parameters()).device
-    dit.refresh_modulation_device(device)
-    dtype = dit.dtype
+def prepare_editing_chunk(dit, chunk, prefill, dtype, grid, source_latent, reference_latents, captions, **kwargs):
+    device = kwargs["noise"].device
+    dit.ensure_precomputed(device)
     height, width = grid
     head_dim = dit.patch_embed[0].out_features // dit.num_heads
-    source_frame = source[0, :, chunk].flatten(1).T.to(device, dtype)
+    source_frame = source_latent[0, :, chunk].flatten(1).T.to(device, dtype)
     if prefill:
-        ref_grids = [tuple(r.shape[2:]) for r in refs]
-        reference_rope = video_rotary(ref_grids, 0, head_dim, device, mode="pow", pinned=len(refs) > 1)
+        caption = dit.prepare_caption(captions[0]["hidden"], captions[0]["mask"], True)
+        ref_grids = [tuple(r.shape[2:]) for r in reference_latents]
+        reference_rope = video_rotary(ref_grids, 0, head_dim, device, mode="pow", pinned=len(reference_latents) > 1)
         reference_segment = temporal_rotary(2, 1, head_dim, device, mode="pow", dtype=dtype)
-        reference = refs[0][0, :, 0].flatten(1).T.to(device, dtype)
-        if len(refs) == 2:
-            reference = torch.cat((reference, refs[1][0, :, 0].flatten(1).T.to(device, dtype)))
+        reference = reference_latents[0][0, :, 0].flatten(1).T.to(device, dtype)
+        if len(reference_latents) == 2:
+            reference = torch.cat((reference, reference_latents[1][0, :, 0].flatten(1).T.to(device, dtype)))
         reference = dit.patch_embed(reference)
         caption_tokens = dit.c_embed(caption)
         conditions = []
@@ -248,35 +279,38 @@ def model_fn_vidu_s3_editing(pipe, dit, chunk, prefill, grid, caption, source, r
         video_rotary([(1, height, width)], len(cache), head_dim, device, mode="pow"),
         video_rotary([(len(cache) - sink_count, height, width)], sink_count, head_dim, device, mode="pow"),
         source_segment, sink_count)
-    video = noise[chunk * height * width: (chunk + 1) * height * width].to(device)
-    for step in range(len(dit.timesteps) - 1, 0, -1):
-        s, t = dit.timesteps[step - 1], dit.timesteps[step]
-        velocity, current = dit.editing_step(video.to(dtype), source_frame, step, pos, cache,
-                                             cache_sink=chunk < dit.sink_chunks, write=step == 1)
-        video = video + velocity * (s - t)
-    cache = (*cache, current)
-    if len(cache) > dit.sink_chunks + dit.window_chunks:
-        cache = cache[:dit.sink_chunks] + cache[-dit.window_chunks:]
-    dit.editing_cache = cache
-    return video.T.reshape(1, 48, 1, height, width).contiguous()
+    return source_frame, pos, height, width, device, dtype
 
 
-def model_fn_vidu_s3_editing_moe(pipe, dit, chunk, grid, prompt, source, refs, noise):
-    height, width = grid
-    source_frame = source[:, :, chunk].unsqueeze(2).to(dit.device, torch.float32)
-    chunk_noise = noise[chunk * height * width: (chunk + 1) * height * width]
-    video = chunk_noise.to(dit.device).reshape(1, 1, height, width, 48).permute(0, 4, 1, 2, 3)
-    window = None
-    if len(dit.timesteps) > 2:
-        window = EditingWindow(
-            dit.editing_positions(1, height, width, len(dit.history[0])),
-            dit.history, tuple({} for _ in dit.history),
-        )
-    for evaluation, (t, next_t) in enumerate(zip(dit.timesteps[:0:-1], dit.timesteps[-2::-1])):
-        step_source = None if window is not None and evaluation > 0 else source_frame
-        velocity = dit.forward_with_context(
-            video, prompt, t, audio=None, source=step_source, references=refs,
-            commit=next_t == 0.0, editing_window=window,
-        )
-        video = video + (next_t - t) * velocity
-    return video.contiguous()
+def model_fn_vidu_s3_editing(dit, video, source_frame, step, pos, cache, cache_sink, write):
+    return dit.editing_step(video, source_frame, step, pos, cache, cache_sink=cache_sink, write=write)
+
+
+def model_fn_vidu_s3_editing_moe(dit, video, prompt, t, source, refs, commit, window):
+    return dit.forward_with_context(video, prompt, t, audio=None, source=source, references=refs,
+                                    commit=commit, editing_window=window)
+
+
+def model_fn_vidu_s3_editing_refiner(refiner, window, reference, start, seed):
+    device = window.device
+    previous = refiner.previous_lr
+    first = previous is None
+    prefix = int(not first)
+    window_in = window if first else torch.cat((previous, window), dim=2)
+    state = refiner.upscaler(window_in)
+    if reference is not None:
+        state[:, :, :1] = reference.to(device, state.dtype)
+    new = state[:, :, prefix:]
+    for offset in range(new.shape[2]):
+        key = f"astra-windowed-refiner-v1:{seed}:{start + offset}".encode("ascii")
+        noise_seed = int.from_bytes(hashlib.sha256(key).digest()[:8], "little") % 2**63
+        generator = torch.Generator(device=device).manual_seed(noise_seed)
+        frame = new[0, :, offset]
+        noise = torch.randn(frame.shape, generator=generator, device=device, dtype=frame.dtype)
+        frame.copy_(0.5 * frame + 0.5 * noise)
+    positions = refiner.prepare_positions(state, None)
+    velocity = refiner.forward_with_positions(state, None, positions)
+    new.sub_(0.5 * velocity[:, :, prefix:].to(new.dtype))
+    refiner.previous_lr = window[:, :, -1:].clone()
+    refiner.next_start = start + window.shape[2]
+    return new

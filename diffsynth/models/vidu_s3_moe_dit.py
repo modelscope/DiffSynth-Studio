@@ -11,7 +11,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_rotary, ExpertRouting, dispatch, combine, grouped_bf16_linear, grouped_w4a8_linear
-from .vidu_s3_attention import vidu_sage_attention_forward, vidu_flash_attention_forward
+from ..core.attention import attention_forward
 from .vidu_s3_dit import AdaLN, TimestepEmbedding, CaptionEmbedding, sequence_counts, split_sequence, gather_sequence, sequence_to_heads, heads_to_sequence
 from ..core.quant.backends.vidu import ViduW4A8Linear
 
@@ -393,20 +393,20 @@ class MoEAttention(nn.Module):
             if self.c_proj is not None:
                 rq = apply_rotary(self.q_layernorm(rq), pos.references) + identity
                 # Keep each image's Q quantization boundary, as in RIST2V.
-                outputs = [vidu_sage_attention_forward(query[None], rk[None], rv[None])[0]
+                outputs = [attention_forward(query[None], rk[None], rv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
                            for query in rq.split(pos.reference_sizes)]
                 ref_out = self.x_proj(heads_to_sequence(torch.cat(outputs), ref_counts, self.tp_group).flatten(1))
         video_keys.extend((k, ak, ck))
         video_values.extend((v, av, cv))
         audio_keys.extend((ak, ck))
         audio_values.extend((av, cv))
-        out = vidu_sage_attention_forward(q[None], torch.cat(video_keys)[None], torch.cat(video_values)[None])
+        out = attention_forward(q[None], torch.cat(video_keys)[None], torch.cat(video_values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
         video_out = self.x_proj(heads_to_sequence(out[0], video_counts, self.tp_group).flatten(1))
-        out = vidu_sage_attention_forward(aq[None], torch.cat(audio_keys)[None], torch.cat(audio_values)[None])
+        out = attention_forward(aq[None], torch.cat(audio_keys)[None], torch.cat(audio_values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
         audio_out = reduce_scatter_sequence(self.a_proj(out[0].flatten(1)), audio_counts, self.tp_group)
         caption_out = None
         if self.c_proj is not None and caption_kv is None:
-            out = vidu_sage_attention_forward(cq[None], ck[None], cv[None])
+            out = attention_forward(cq[None], ck[None], cv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
             caption_out = reduce_scatter_sequence(self.c_proj(out[0].flatten(1)), caption_counts, self.tp_group)
         return video_out, audio_out, ref_out, caption_out, (raw_k, v, raw_ak, av)
 
@@ -431,10 +431,10 @@ class MoEAttention(nn.Module):
         ref_out = caption_out = None
         if ref_keys and self.c_proj is not None:
             rq, rk, rv = torch.cat(ref_queries), torch.cat(ref_keys), torch.cat(ref_values)
-            out = vidu_flash_attention_forward(rq[None], torch.cat((rk, ck))[None], torch.cat((rv, cv))[None])
+            out = attention_forward(rq[None], torch.cat((rk, ck))[None], torch.cat((rv, cv))[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
             ref_out = self.x_proj(out[0].flatten(1))
         if self.c_proj is not None:
-            out = vidu_flash_attention_forward(cq[None], ck[None], cv[None])
+            out = attention_forward(cq[None], ck[None], cv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
             caption_out = self.c_proj(out[0].flatten(1))
         rk = torch.cat(ref_keys) if ref_keys else ck[:0]
         rv = torch.cat(ref_values) if ref_values else cv[:0]
@@ -498,12 +498,12 @@ class MoEAttention(nn.Module):
             kv = torch.cat(keys), torch.cat(values)
             if workspace is not None:
                 workspace["kv"] = kv
-        out = vidu_flash_attention_forward(q[None], kv[0][None], kv[1][None])
+        out = attention_forward(q[None], kv[0][None], kv[1][None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
         del kv
         video_out = self.x_proj(heads_to_sequence(out[0], counts, self.tp_group).flatten(1))
         source_out = None
         if source is not None and self.c_proj is not None:
-            out = vidu_flash_attention_forward(sq[None], sk[None], sv[None])
+            out = attention_forward(sq[None], sk[None], sv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
             source_out = self.x_proj(heads_to_sequence(out[0], counts, self.tp_group).flatten(1))
         return video_out, source_out, (k if cache_sink else normalized_k, v)
 
@@ -769,30 +769,15 @@ class ViduS3MoEDiT(nn.Module):
             return torch.device("cuda", torch.cuda.current_device())
         return self.patch_embed[0].weight.device
 
-    def ensure_precomputed(self):
+    def ensure_precomputed(self, device):
         if self._adaln_precomputed:
             return
-        device = self.device
-        mods = [self.timestep_embed, self.final_layer.adaln_modulation]
+        times = torch.tensor(self.timesteps, dtype=torch.float32, device=device)
+        self.timestep_indices = {time: index for index, time in enumerate(times.tolist())}
+        embeddings = tuple(self.timestep_embed(time.reshape(1).to(self.dtype)) for time in times)
         for block in self.vidu_blocks:
-            mods += [m for m in (block.x_adamod, block.c_adamod, block.a_adamod) if m is not None]
-        for m in mods:
-            m.to("cpu")
-        with torch.no_grad(), torch.autocast("cpu", enabled=False):
-            times = torch.tensor(self.timesteps, dtype=torch.float32, device="cpu")
-            self.timestep_indices = {time: index for index, time in enumerate(times.tolist())}
-            embeddings = tuple(self.timestep_embed(time.reshape(1).to(self.dtype)) for time in times)
-            for block in self.vidu_blocks:
-                block.precompute_adaln(embeddings)
-            self.final_layer.precompute_adaln(embeddings)
-        for m in mods:
-            m.to(device)
-        for block in self.vidu_blocks:
-            for name in ("x_modulation", "c_modulation", "a_modulation"):
-                buf = block._buffers.get(name)
-                if buf is not None:
-                    block._buffers[name] = buf.to(device)
-        self.final_layer._buffers["scale"] = self.final_layer.scale.to(device)
+            block.precompute_adaln(embeddings)
+        self.final_layer.precompute_adaln(embeddings)
         self._adaln_precomputed = True
 
     def build_disk_map(self, path, device, state_dict_converter=None, pin_memory=False):
@@ -893,23 +878,12 @@ class ViduS3MoEDiT(nn.Module):
 
     @torch.no_grad()
 
-    def refresh_modulation_device(self, device):
-        for block in self.vidu_blocks:
-            for name in ("x_modulation", "a_modulation", "c_modulation"):
-                buf = block._buffers.get(name)
-                if buf is not None and buf.device != device:
-                    block._buffers[name] = buf.to(device)
-        buf = self.final_layer._buffers.get("scale")
-        if buf is not None and buf.device != device:
-            self.final_layer._buffers["scale"] = buf.to(device)
-
     def forward(self, video, prompt, timestep, *, audio=None, source=None, references=(), commit=False):
         return self.forward_with_context(video, prompt, timestep, audio=audio, source=source, references=references, commit=commit)
 
     def forward_with_context(self, video, prompt, timestep, *, audio, source, references, commit,
                              editing_window=None, caption_cache=None, reference_cache=None):
-        self.ensure_precomputed()
-        self.refresh_modulation_device(self.device)
+        self.ensure_precomputed(video.device)
         time_key = torch.as_tensor(timestep, dtype=torch.float32, device="cpu").item()
         try:
             step = self.timestep_indices[time_key]
@@ -1062,7 +1036,7 @@ class ViduS3MoEDiT(nn.Module):
             prompt = prompt[mask.to(device=prompt.device, dtype=torch.bool)]
         if not len(prompt):
             raise ValueError("prompt must contain unmasked embeddings")
-        return prompt.detach().to(self.device, self.dtype, copy=True)
+        return prompt.detach()
 
     def prepare_references(self, refs, limit):
         minimum = 1 if self.task == "editing" else 0

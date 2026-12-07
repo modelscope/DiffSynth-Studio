@@ -13,7 +13,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_rotary
-from .vidu_s3_attention import vidu_sage_attention_forward, vidu_flash_attention_forward
+from ..core.attention import attention_forward
 from ..core.quant.backends.vidu import ViduInt8Linear
 
 
@@ -28,7 +28,7 @@ class TimestepEmbedding(nn.Module):
         index = torch.arange(128, device=time.device, dtype=torch.float32)
         frequency = torch.exp(-math.log(10000) * index / 128)
         phase = (time * 1000).float()[:, None] * frequency
-        features = torch.cat((phase.cos(), phase.sin()), dim=-1).to(self.linear1.weight)
+        features = torch.cat((phase.cos(), phase.sin()), dim=-1).to(dtype=time.dtype, device=time.device)
         hidden = self.linear1(features)
         hidden = F.silu(hidden.float()).to(hidden.dtype) if self.fp32_silu else F.silu(hidden)
         return self.linear2(hidden)
@@ -238,7 +238,7 @@ class DenseAttention(nn.Module):
         cq, ck, cv = self.c_q_layernorm(cq), self.c_k_layernorm(ck), cv.contiguous()
         caption_out = None
         if self.c_proj is not None:
-            out = vidu_sage_attention_forward(cq[None], ck[None], cv[None])[0]
+            out = attention_forward(cq[None], ck[None], cv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
             caption_out = self.c_proj(heads_to_sequence(out, caption_counts, self.cp_group).flatten(1))
 
         audio_counts = sequence_counts(audio_rope.cos.shape[0], self.cp_group)
@@ -253,7 +253,7 @@ class DenseAttention(nn.Module):
             hk, hv = (torch.cat(parts) for parts in zip(*history))
             keys.insert(0, apply_rotary(hk, history_rope))
             values.insert(0, hv)
-        out = vidu_sage_attention_forward(aq[None], torch.cat(keys)[None], torch.cat(values)[None])[0]
+        out = attention_forward(aq[None], torch.cat(keys)[None], torch.cat(values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
         audio_out = self.a_proj(heads_to_sequence(out, audio_counts, self.cp_group).flatten(1))
 
         reference_out, ref_kv = None, None
@@ -267,7 +267,7 @@ class DenseAttention(nn.Module):
                 identity = self.r_embed(reference_ids).unsqueeze(1)
                 rq, rk = rq + identity, rk + identity
             ref_kv = KV(rk, rv)
-            out = vidu_sage_attention_forward(rq[None], rk[None], rv[None])[0]
+            out = attention_forward(rq[None], rk[None], rv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
             reference_out = self.x_proj(heads_to_sequence(out, ref_counts, self.cp_group).flatten(1))
         return caption_out, audio_out, reference_out, Conditions(ref_kv, audio_kv, KV(ck, cv)), raw_audio
 
@@ -278,7 +278,7 @@ class DenseAttention(nn.Module):
         q, k, v = self.q_layernorm(q), self.k_layernorm(k), v.contiguous()
         current = KV(k, v)
         q, k = apply_rotary(q, video_rope), apply_rotary(k, video_rope)
-        identity = None if self.r_embed is None else self.r_embed.weight[0]
+        identity = None if self.r_embed is None else self.r_embed(torch.zeros(1, dtype=torch.long, device=q.device))[0]
         if identity is not None:
             q, k = q + identity, k + identity
         keys, values = [], []
@@ -294,7 +294,7 @@ class DenseAttention(nn.Module):
             values.append(hv)
         keys.extend((k, conditions.audio.key, conditions.caption.key))
         values.extend((v, conditions.audio.value, conditions.caption.value))
-        out = vidu_sage_attention_forward(q[None], torch.cat(keys)[None], torch.cat(values)[None])[0]
+        out = attention_forward(q[None], torch.cat(keys)[None], torch.cat(values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
         return self.x_proj(heads_to_sequence(out, counts, self.cp_group).flatten(1)), current
 
     def prefill_editing(self, reference, caption, reference_rope, reference_segment):
@@ -307,11 +307,11 @@ class DenseAttention(nn.Module):
         rv = rv.contiguous()
         cq, ck, cv = self.c_qkv(caption).unflatten(-1, shape).unbind(-2)
         cq, ck, cv = self.c_q_layernorm(cq), self.c_k_layernorm(ck), cv.contiguous()
-        out = vidu_flash_attention_forward(rq[None], torch.cat((rk, ck))[None], torch.cat((rv, cv))[None])[0].flatten(1)
+        out = attention_forward(rq[None], torch.cat((rk, ck))[None], torch.cat((rv, cv))[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0].flatten(1)
         reference_out = self.x_proj(out)
         caption_out = None
         if self.c_proj is not None:
-            out = vidu_flash_attention_forward(cq[None], ck[None], cv[None])[0].flatten(1)
+            out = attention_forward(cq[None], ck[None], cv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0].flatten(1)
             caption_out = self.c_proj(out)
         # Static prefill runs replicated full-head attention; only the cache is sharded.
         band = slice(self.head_start, self.head_start + self.local_heads)
@@ -346,14 +346,14 @@ class DenseAttention(nn.Module):
             keys, values = EditingAttentionStage.history_parts(history, pos)
             keys.extend((conditions.reference.key, conditions.caption.key, xk, nk))
             values.extend((conditions.reference.value, conditions.caption.value, xv, nv))
-            out = vidu_flash_attention_forward(xq[None], torch.cat(keys)[None], torch.cat(values)[None])[0]
+            out = attention_forward(xq[None], torch.cat(keys)[None], torch.cat(values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
         else:
             n = len(xk) + len(nk)
             torch.cat((xk, nk), out=stage.target.key[-n:])
             torch.cat((xv, nv), out=stage.target.value[-n:])
-            out = vidu_flash_attention_forward(xq[None], stage.target.key[None], stage.target.value[None])[0]
+            out = attention_forward(xq[None], stage.target.key[None], stage.target.value[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
         target_out = self.x_proj(heads_to_sequence(out, counts, self.cp_group).flatten(1))
-        out = vidu_flash_attention_forward(nq[None], nk[None], nv[None])[0]
+        out = attention_forward(nq[None], nk[None], nv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
         source_out = self.x_proj(heads_to_sequence(out, counts, self.cp_group).flatten(1))
         # Sink positions stay fixed; rolling keys are re-rotated after eviction.
         current_video = KV(xk, xv) if cache_sink else raw_video
@@ -545,44 +545,19 @@ class ViduS3DiT(nn.Module):
         self._adaln_precomputed = False
         self.reset()
 
-    def ensure_precomputed(self):
+    def ensure_precomputed(self, device):
         if self._adaln_precomputed:
             return
-        # adaLN precomputed on CPU to match the reference rounding path
-        device = self.patch_embed[0].weight.device
-        mods = [self.timestep_embed, self.final_layer.adaln_modulation]
+        embeddings = tuple(self.timestep_embed(torch.tensor([time], dtype=self.dtype, device=device))
+                           for time in self.timesteps)
         for block in self.vidu_blocks:
-            mods += [m for m in (block.x_adamod, getattr(block, "a_adamod", None), block.c_adamod) if m is not None]
-        for m in mods:
-            m.to("cpu")
-        with torch.no_grad(), torch.autocast("cpu", enabled=False):
-            embeddings = tuple(self.timestep_embed(torch.tensor([time], dtype=self.dtype)) for time in self.timesteps)
-            for block in self.vidu_blocks:
-                block.precompute_adaln(embeddings)
-            self.final_layer.precompute_adaln(embeddings)
-        for m in mods:
-            m.to(device)
-        for block in self.vidu_blocks:
-            for name in ("x_modulation", "a_modulation", "c_modulation"):
-                buf = block._buffers.get(name)
-                if buf is not None:
-                    block._buffers[name] = buf.to(device)
-        self.final_layer._buffers["scale"] = self.final_layer.scale.to(device)
+            block.precompute_adaln(embeddings)
+        self.final_layer.precompute_adaln(embeddings)
         self._adaln_precomputed = True
 
 
-    def refresh_modulation_device(self, device):
-        for block in self.vidu_blocks:
-            for name in ("x_modulation", "a_modulation", "c_modulation"):
-                buf = block._buffers.get(name)
-                if buf is not None and buf.device != device:
-                    block._buffers[name] = buf.to(device)
-        buf = self.final_layer._buffers.get("scale")
-        if buf is not None and buf.device != device:
-            self.final_layer._buffers["scale"] = buf.to(device)
-
     def forward(self, video, step: int, conditions, cache, video_rope, history_rope, *, write: bool):
-        self.ensure_precomputed()
+        self.ensure_precomputed(video.device)
         video = self.patch_embed(video)
         saved = []
         for i, (block, condition) in enumerate(zip(self.vidu_blocks, conditions)):
@@ -592,7 +567,7 @@ class ViduS3DiT(nn.Module):
         return self.final_layer(video, step), saved
 
     def editing_step(self, video, source, step, pos, cache, *, cache_sink, write, layers=None):
-        self.ensure_precomputed()
+        self.ensure_precomputed(video.device)
         video = self.patch_embed(split_sequence(video, self.cp_group))
         source = self.patch_embed(split_sequence(source, self.cp_group))
         saved = []
@@ -625,7 +600,7 @@ class ViduS3DiT(nn.Module):
             prompt = prompt[prompt_mask.to(device=prompt.device, dtype=torch.bool)]
         if not 0 < len(prompt) <= len(self.c_embed.y_embedding):
             raise ValueError("Prompt length is outside the checkpoint's caption capacity")
-        return prompt.to(self.patch_embed[0].weight.device, self.dtype, copy=True)
+        return prompt
 
     def prepare_audio(self, audio_ref, speech_cond, chunk: int):
         features = []
@@ -642,7 +617,7 @@ class ViduS3DiT(nn.Module):
             if (len(dac) - 8) % 25 or len(dac) < start + count:
                 raise ValueError(f"Chunk {chunk} needs {count} audio tokens or an aligned 8+25N timeline")
             dac, speech = dac[start:start + count], speech[start:start + count]
-        device = self.patch_embed[0].weight.device
+        device = dac.device
         dac = dac.to(device, self.dtype)
         return dac, torch.cat((dac, speech.to(device, self.dtype)), dim=-1)
 
