@@ -5,7 +5,7 @@ from typing_extensions import Literal
 
 class FlowMatchScheduler():
 
-    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo", "MAGI-2"] = "FLUX.1"):
+    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo", "HiUni", "Ming-Image", "MAGI-2"] = "FLUX.1"):
         self.set_timesteps_fn = {
             "FLUX.1": FlowMatchScheduler.set_timesteps_flux,
             "Wan": FlowMatchScheduler.set_timesteps_wan,
@@ -30,13 +30,15 @@ class FlowMatchScheduler():
             "SenseNova-U1": FlowMatchScheduler.set_timesteps_sensenova_u1,
             "YuE2": FlowMatchScheduler.set_timesteps_yue2,
             "Fibo": FlowMatchScheduler.set_timesteps_fibo,
+            "HiUni": FlowMatchScheduler.set_timesteps_hiuni,
+            "Ming-Image": FlowMatchScheduler.set_timesteps_ming_image,
             "MAGI-2": FlowMatchScheduler.set_timesteps_magi2,
         }.get(template, FlowMatchScheduler.set_timesteps_flux)
         self.num_train_timesteps = 1000
 
     @staticmethod
-    def set_timesteps_flux(num_inference_steps=100, denoising_strength=1.0, shift=None):
-        sigma_min = 0.003/1.002
+    def set_timesteps_flux(num_inference_steps=100, denoising_strength=1.0, shift=None, sigma_min=None):
+        sigma_min = 0.003/1.002 if sigma_min is None else sigma_min
         sigma_max = 1.0
         shift = 3 if shift is None else shift
         num_train_timesteps = 1000
@@ -93,6 +95,18 @@ class FlowMatchScheduler():
         timesteps = sigmas * num_train_timesteps
         return sigmas, timesteps
     
+
+    @staticmethod
+    def set_timesteps_ming_image(num_inference_steps=12, denoising_strength=1.0, shift=6.0):
+        num_train_timesteps = 1000
+        sigma_min = 1 / num_train_timesteps
+        sigma_min = shift * sigma_min / (1 + (shift - 1) * sigma_min)
+        sigma_start = sigma_min + (1.0 - sigma_min) * denoising_strength
+        sigmas = torch.linspace(sigma_start, sigma_min, num_inference_steps, dtype=torch.float64)
+        sigmas = (shift * sigmas / (1 + (shift - 1) * sigmas)).to(torch.float32)
+        timesteps = sigmas * num_train_timesteps
+        return sigmas, timesteps
+
     @staticmethod
     def set_timesteps_lingbot_video(num_inference_steps=100, denoising_strength=1.0, shift=None, t_thresh=None, sigma_tail_steps=0):
         sigma_min = 0.0
@@ -274,6 +288,16 @@ class FlowMatchScheduler():
         sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)
         timesteps = sigmas * num_train_timesteps
         return sigmas, timesteps
+
+    @staticmethod
+    def set_timesteps_hiuni(num_inference_steps=50, denoising_strength=1.0, shift=None, **kwargs):
+        # Same sigma floor as FLUX.1, but N+1 points with the last dropped; step() then ends at sigma 0.
+        sigma_min = 0.003 / 1.002
+        shift = 4.0 if shift is None else shift
+        sigma_start = sigma_min + (1.0 - sigma_min) * denoising_strength
+        sigmas = torch.linspace(sigma_start, sigma_min, num_inference_steps + 1)[:-1]
+        sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)
+        return sigmas, sigmas * 1000
 
     @staticmethod
     def set_timesteps_hidream_o1_image(num_inference_steps=28, denoising_strength=1.0, shift=None, special_case=None, **kwargs):

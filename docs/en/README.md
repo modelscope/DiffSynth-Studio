@@ -29,10 +29,11 @@ This section introduces the basic usage of `DiffSynth-Studio`, including how to 
 
 * [Installation Dependencies](./Pipeline_Usage/Setup.md)
 * [Model Inference](./Pipeline_Usage/Model_Inference.md)
+* [ComfyUI](./Pipeline_Usage/ComfyUI.md)
 * [Accelerated Inference](./Pipeline_Usage/Accelerated_Inference.md)
 * [VRAM Management](./Pipeline_Usage/VRAM_management.md)
 * [Model Quantization](./Pipeline_Usage/Quantization.md)
-* [KV-Cache Compression](./Pipeline_Usage/KV_Cache_Compression.md)
+* [Context Compression](./Pipeline_Usage/KV_Cache_Compression.md)
 * [Model Training](./Pipeline_Usage/Model_Training.md)
 * [Environment Variables](./Pipeline_Usage/Environment_Variables.md)
 * [GPU/NPU Support](./Pipeline_Usage/GPU_support.md)
@@ -72,6 +73,8 @@ This section introduces the Diffusion models supported by `DiffSynth-Studio`. So
 * [MOSS-Image](./Model_Details/MOSS-Image.md)
 * [Fibo 2.0](./Model_Details/Fibo.md)
 * [MAGI-2-preview](./Model_Details/MAGI-2-preview.md)
+* [Ming-Image](./Model_Details/Ming-Image.md)
+* [HiUni](./Model_Details/HiUni.md)
 
 ## Section 3: Training Framework
 

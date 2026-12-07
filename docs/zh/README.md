@@ -29,10 +29,11 @@ graph LR;
 
 * [安装依赖](./Pipeline_Usage/Setup.md)
 * [模型推理](./Pipeline_Usage/Model_Inference.md)
+* [ComfyUI](./Pipeline_Usage/ComfyUI.md)
 * [加速推理](./Pipeline_Usage/Accelerated_Inference.md)
 * [显存管理](./Pipeline_Usage/VRAM_management.md)
 * [模型量化](./Pipeline_Usage/Quantization.md)
-* [KV-Cache 压缩](./Pipeline_Usage/KV_Cache_Compression.md)
+* [上下文压缩](./Pipeline_Usage/KV_Cache_Compression.md)
 * [模型训练](./Pipeline_Usage/Model_Training.md)
 * [环境变量](./Pipeline_Usage/Environment_Variables.md)
 * [GPU/NPU 支持](./Pipeline_Usage/GPU_support.md)
@@ -72,6 +73,8 @@ graph LR;
 * [MOSS-Image](./Model_Details/MOSS-Image.md)
 * [Fibo 2.0](./Model_Details/Fibo.md)
 * [MAGI-2-preview](./Model_Details/MAGI-2-preview.md)
+* [Ming-Image](./Model_Details/Ming-Image.md)
+* [HiUni](./Model_Details/HiUni.md)
 
 ## Section 3: 训练框架
 

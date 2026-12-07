@@ -13,6 +13,7 @@ Welcome to DiffSynth-Studio's Documentation
 
    Pipeline_Usage/Setup
    Pipeline_Usage/Model_Inference
+   Pipeline_Usage/ComfyUI
    Pipeline_Usage/Accelerated_Inference
    Pipeline_Usage/Parallel_Inference
    Pipeline_Usage/VRAM_management
@@ -57,6 +58,8 @@ Welcome to DiffSynth-Studio's Documentation
    Model_Details/MOSS-Image
    Model_Details/Fibo
    Model_Details/MAGI-2-preview
+   Model_Details/Ming-Image
+   Model_Details/HiUni
 
 .. toctree::
    :maxdepth: 2
