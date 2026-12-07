@@ -16,6 +16,12 @@ def is_deepspeed_zero3_enabled():
     return _is_deepspeed_zero3_enabled()
 
 
+def _materialize_state_dict(state_dict):
+    if hasattr(state_dict, "materialize"):
+        return state_dict.materialize()
+    return {name: state_dict[name] for name in state_dict}
+
+
 def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, device="cpu", state_dict_converter=None, use_disk_map=False, module_map=None, vram_config=None, vram_limit=None, state_dict=None, quantize=None, fsdp=False, parallel_config=None, pin_memory=False):
     config = {} if config is None else config
     with ExitStack() as stack:
@@ -44,7 +50,7 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             if state_dict_converter is not None:
                 state_dict = state_dict_converter(state_dict)
             else:
-                state_dict = {i: state_dict[i] for i in state_dict}
+                state_dict = _materialize_state_dict(state_dict)
             model.load_state_dict(state_dict, assign=True)
             model = enable_vram_management(model, module_map, vram_config=vram_config, disk_map=None, vram_limit=vram_limit)
         else:
@@ -69,7 +75,7 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             if state_dict_converter is not None:
                 state_dict = state_dict_converter(state_dict)
             else:
-                state_dict = {i: state_dict[i] for i in state_dict}
+                state_dict = _materialize_state_dict(state_dict)
 
             if quantize.load_prequantized:
                 model = quantize.prepare_for_prequantized_load(model, compute_dtype=computation_dtype)
@@ -99,7 +105,7 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
         if state_dict_converter is not None:
             state_dict = state_dict_converter(state_dict)
         else:
-            state_dict = {i: state_dict[i] for i in state_dict}
+            state_dict = _materialize_state_dict(state_dict)
 
         if quantize.load_prequantized:
             model = quantize.prepare_for_prequantized_load(model, compute_dtype=torch_dtype or torch.bfloat16)
@@ -126,7 +132,7 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
         if state_dict_converter is not None:
             state_dict = state_dict_converter(state_dict)
         else:
-            state_dict = {i: state_dict[i] for i in state_dict}
+            state_dict = _materialize_state_dict(state_dict)
         # Why does DeepSpeed ZeRO Stage 3 need to be handled separately?
         # Because at this stage, model parameters are partitioned across multiple GPUs.
         # Loading them directly could lead to excessive GPU memory consumption.
@@ -160,7 +166,7 @@ def _load_model_fsdp2(model, path, torch_dtype, state_dict_converter, use_disk_m
         if state_dict_converter is not None:
             state_dict = state_dict_converter(state_dict)
         else:
-            state_dict = {name: state_dict[name] for name in state_dict}
+            state_dict = _materialize_state_dict(state_dict)
     else:
         state_dict = {}
 

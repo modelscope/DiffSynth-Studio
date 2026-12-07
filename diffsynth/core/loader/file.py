@@ -12,7 +12,7 @@ def load_state_dict(file_path, torch_dtype=None, device="cpu", pin_memory=False,
         if verbose >= 1:
             print(f"Loading file [started]: {file_path}")
         if file_path.endswith(".safetensors"):
-            state_dict = load_state_dict_from_safetensors(file_path, torch_dtype=torch_dtype, device=device)
+            state_dict = load_state_dict_from_safetensors(file_path, torch_dtype=torch_dtype, device=device, pin_memory=pin_memory)
         else:
             state_dict = load_state_dict_from_bin(file_path, torch_dtype=torch_dtype, device=device)
         # If load state dict in CPU memory, `pin_memory=True` will make `model.to("cuda")` faster.
@@ -24,12 +24,9 @@ def load_state_dict(file_path, torch_dtype=None, device="cpu", pin_memory=False,
     return state_dict
 
 
-def load_state_dict_from_safetensors(file_path, torch_dtype=None, device="cpu"):
-    state_dict = {}
+def load_state_dict_from_safetensors(file_path, torch_dtype=None, device="cpu", pin_memory=False):
     with SafetensorsFile(file_path, device=resolve_device(device)) as f:
-        for k in f.keys():
-            state_dict[k] = f.get_tensor(k, dtype=torch_dtype)
-    return state_dict
+        return f.materialize(dtype=torch_dtype, pin_memory=pin_memory)
 
 
 def load_metadata_from_safetensors(file_path):
