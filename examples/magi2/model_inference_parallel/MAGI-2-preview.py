@@ -11,6 +11,7 @@ from PIL import Image
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
 from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, ExpertParallelConfig, CFGParallelConfig
+from modelscope import dataset_snapshot_download
 
 vram_config = {
     "offload_dtype": torch.bfloat16, "offload_device": "cpu",
@@ -37,8 +38,16 @@ pipe = Magi2Pipeline.from_pretrained(
     ),
     vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 16,
 )
-prompt = open("data/diffsynth_example_dataset/magi2/MAGI-2-preview/sample_000.txt").read().strip()
 rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
+if rank == 0:
+    dataset_snapshot_download(
+        dataset_id="DiffSynth-Studio/diffsynth_example_dataset",
+        local_dir="data/diffsynth_example_dataset",
+        allow_file_pattern="magi2/MAGI-2-preview/*",
+    )
+if torch.distributed.is_initialized():
+    torch.distributed.barrier()
+prompt = open("data/diffsynth_example_dataset/magi2/MAGI-2-preview/sample_000.txt").read().strip()
 video, audio, fps = pipe(
     prompt=prompt, negative_prompt=pipe.default_negative_prompt, height=512, width=896, seed=42, num_inference_steps=100,
     use_refiner=True, refiner_height=1088, refiner_width=1920,

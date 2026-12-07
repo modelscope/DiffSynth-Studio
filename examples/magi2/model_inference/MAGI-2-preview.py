@@ -5,6 +5,7 @@ import torch
 from PIL import Image
 from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
+from modelscope import dataset_snapshot_download
 
 vram_config = {
     "offload_dtype": torch.bfloat16, "offload_device": "cpu",
@@ -25,6 +26,11 @@ pipe = Magi2Pipeline.from_pretrained(
         ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="vae/Wan2.2_VAE.pth", **vram_config),
     ],
     vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 16,
+)
+dataset_snapshot_download(
+    dataset_id="DiffSynth-Studio/diffsynth_example_dataset",
+    local_dir="data/diffsynth_example_dataset",
+    allow_file_pattern="magi2/MAGI-2-preview/*",
 )
 prompt = open("data/diffsynth_example_dataset/magi2/MAGI-2-preview/sample_000.txt").read().strip()
 video, audio, fps = pipe(
