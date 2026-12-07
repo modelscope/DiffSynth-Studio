@@ -7,6 +7,8 @@ Two parallel axes can be stacked:
 * **Sequence parallelism** splits the token sequence of one sample across GPUs, parallelizing inside a single forward.
 * **CFG parallelism** puts the positive and negative classifier-free-guidance forwards on two groups of GPUs, each computing one branch. It applies to models that use guidance (`cfg_scale != 1`).
 
+Two additional axes shard **weights** rather than compute — **expert parallelism (EP)** and **FSDP** — splitting model weights across GPUs to reduce per-GPU memory; see "Expert Parallelism (EP) and FSDP" below.
+
 For principles and model integration see [Enabling Parallel Inference for a Model](../Developer_Guide/Enabling_Parallel_Inference.md); for interfaces see [`diffsynth.core.distributed`](../API_Reference/core/distributed.md).
 
 ## Using the Ready-Made Scripts
@@ -69,12 +71,39 @@ parallel_config = ParallelConfig(
 | --- | --- | --- |
 | `ParallelConfig.sequence` | `None` | Sequence-parallel axis; enabled by passing `SequenceParallelConfig(...)` |
 | `ParallelConfig.cfg` | `None` | CFG-parallel axis; enabled by passing `CFGParallelConfig(...)` |
+| `ParallelConfig.expert` | `None` | Expert-parallel axis; enabled by passing `ExpertParallelConfig(...)` |
+| `ParallelConfig.fsdp` | `None` | FSDP weight-sharding axis; enabled by passing `FSDPConfig(...)` |
 | `ParallelConfig.timeout_seconds` | `1800` | Timeout in seconds for establishing the communication group |
 | `SequenceParallelConfig.backend` | `"ulysses"` | Exchange backend for sequence parallelism |
+| `ExpertParallelConfig.ep_size` | `1` | Number of GPUs to shard MoE experts across; must divide the MoE head count |
+| `FSDPConfig.components` | `()` | Component names to shard with FSDP; empty means every component that declares repeated blocks |
 
 **Passing an axis's configuration enables that axis**; `ParallelConfig()` enables no parallelism. Axis sizes are not part of the configuration; they follow from `--nproc_per_node`.
 
 `SequenceParallelConfig` also has `gather_between_blocks`, for models with a side computation between blocks that operates on the full sequence. Models that need it (such as MOVA) set it automatically when sequence parallelism is enabled; no manual configuration is required.
+
+## Expert Parallelism (EP) and FSDP
+
+Sequence and CFG parallelism shard **compute**; expert parallelism and FSDP shard **weights**, reducing per-GPU memory so large models fit.
+
+**Expert parallelism (EP)** targets MoE models: it shards the MoE heads (experts) across `ep_size` GPUs, each holding a contiguous run of whole heads, so top-k routing stays rank-local and dispatch/combine use all-to-all. It requires `MoE head count % ep_size == 0`. EP groups are contiguous rank chunks inside the sequence axis, so EP composes with Ulysses sequence parallelism (EP on the SP-local shard). For example, a 12-head MoE can use `ep_size=4`.
+
+```python
+from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, CFGParallelConfig, ExpertParallelConfig
+
+parallel_config = ParallelConfig(
+    sequence=SequenceParallelConfig(backend="ulysses"),
+    cfg=CFGParallelConfig(),
+    expert=ExpertParallelConfig(ep_size=4),
+)
+```
+
+**FSDP** shards the repeated blocks of the specified components across all GPUs with FSDP2 (`fully_shard`), resharding after forward (`reshard_after_forward`) and gathering weights on demand for compute. `FSDPConfig(components=("dit",))` shards only the listed components; empty shards every component that declares repeated blocks.
+
+Constraints:
+
+* EP and FSDP **cannot be applied to the same model**.
+* A component sharded by FSDP **cannot also use VRAM management (`vram_limit`) or quantization**.
 
 ## Choosing the Number of GPUs
 

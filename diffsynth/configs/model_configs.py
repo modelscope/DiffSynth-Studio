@@ -1963,6 +1963,42 @@ fibo_series = [
     },
 ]
 
+magi2_series = [
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="stable-audio-open-1.0/model.safetensors")
+        "model_hash": "0dba0fb808acabfe2de8cc2e9a7cd0e2",
+        "model_name": "magi2_audio_vae",
+        "model_class": "diffsynth.models.magi2_audio_vae.Magi2AudioVAE",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.magi2_audio_vae.Magi2AudioVAEStateDictConverter",
+    },
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="text_encoder/model*.safetensors")
+        "model_hash": "6291ec7cd2902e8cd3bea754bdfcee02",
+        "model_name": "magi2_text_encoder",
+        "model_class": "diffsynth.models.magi2_text_encoder.Magi2TextEncoder",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.magi2_text_encoder.Magi2TextEncoderStateDictConverter",
+    },
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="turbo_vae/turbo_vae.safetensors")
+        "model_hash": "6cd8a876c964a4de1cc046a043a134e4",
+        "model_name": "magi2_turbo_vaed",
+        "model_class": "diffsynth.models.magi2_turbo_vaed.Magi2TurboVAED",
+    },
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="preview/model-*.safetensors")
+        "model_hash": "f8b9a39ad1a1b8475c104987f415986b",
+        "model_name": "magi2_preview_dit",
+        "model_class": "diffsynth.models.magi2_preview_dit.Magi2PreviewDiT",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.magi2_preview_dit.Magi2PreviewDiTStateDictConverter",
+    },
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="refiner/model-*.safetensors")
+        "model_hash": "8a077e639a7680a8d5766904f272eccf",
+        "model_name": "magi2_refiner_dit",
+        "model_class": "diffsynth.models.magi2_refiner_dit.Magi2RefinerDiT",
+    },
+]
+
 ming_image_series = [
     {
         # Example: ModelConfig(model_id="inclusionAI/Ming-Image-0.2-Design", origin_file_pattern="transformer/diffusion_pytorch_model*.safetensors")
@@ -1994,5 +2030,5 @@ MODEL_CONFIGS = (
     stable_diffusion_xl_series + stable_diffusion_series + qwen_image_series + qwen_video_edit_series + wan_series + flux_series + flux2_series + ernie_image_series
     + z_image_series + ltx2_series + anima_series + mova_series + joyai_image_series + boogu_image_series + ace_step_series + hidream_o1_image_series
     + image_metrics_series + ideogram4_series + krea2_series + lingbot_video_series + minimax_h3_series + minimax_music3_series + sensenova_u1_series
-    + yue2_series + qwen_image_21_series + flux3_series + moss_image_series + fibo_series + minimax_h3_image_series + hiuni_series + ming_image_series
+    + yue2_series + qwen_image_21_series + flux3_series + moss_image_series + fibo_series + minimax_h3_image_series + hiuni_series + ming_image_series + magi2_series
 )

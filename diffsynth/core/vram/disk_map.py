@@ -1,7 +1,18 @@
 from safetensors import safe_open
-import torch, os
+import torch, os, weakref, threading
 
 from ..device import resolve_device
+
+
+def _pin_exact(tensor):
+    nbytes = tensor.numel() * tensor.element_size()
+    if nbytes == 0 or not torch.cuda.is_available():
+        return tensor.pin_memory()
+    out = tensor.clone()
+    if int(torch.cuda.cudart().cudaHostRegister(out.data_ptr(), nbytes, 0)) == 0:
+        weakref.finalize(out.untyped_storage(), torch.cuda.cudart().cudaHostUnregister, out.data_ptr())
+        return out
+    return tensor.pin_memory()
 
 
 class SafetensorsCompatibleTensor:
@@ -29,10 +40,14 @@ class SafetensorsCompatibleBinaryLoader:
 
 class DiskMap:
 
-    def __init__(self, path, device, torch_dtype=None, state_dict_converter=None, buffer_size=10**9):
+    def __init__(self, path, device, torch_dtype=None, state_dict_converter=None, buffer_size=10**9, *, pin_memory: bool = False):
         self.path = path if isinstance(path, list) else [path]
         self.device = resolve_device(device)
         self.torch_dtype = torch_dtype
+        self.pin_memory = pin_memory
+        # Guards num_params/flush_files: a background prefetch worker may read
+        # concurrently with a main-thread synchronous fallback read.
+        self._lock = threading.Lock()
         if os.environ.get('DIFFSYNTH_DISK_MAP_BUFFER_SIZE') is not None:
             self.buffer_size = int(os.environ.get('DIFFSYNTH_DISK_MAP_BUFFER_SIZE'))
         else:
@@ -44,32 +59,41 @@ class DiskMap:
             for name in file.keys():
                 self.name_map[name] = file_id
         self.rename_dict = self.fetch_rename_dict(state_dict_converter)
-        
+
     def flush_files(self):
+        # pin_memory requires CPU tensors; read via CPU handles so the pin path
+        # engages even when the map's target device is GPU (disk offload).
+        device = "cpu" if self.pin_memory else str(self.device)
         if len(self.files) == 0:
             for path in self.path:
                 if path.endswith(".safetensors"):
-                    self.files.append(safe_open(path, framework="pt", device=str(self.device)))
+                    self.files.append(safe_open(path, framework="pt", device=device))
                 else:
                     self.files.append(SafetensorsCompatibleBinaryLoader(path, device=self.device))
         else:
             for i, path in enumerate(self.path):
                 if path.endswith(".safetensors"):
-                    self.files[i] = safe_open(path, framework="pt", device=str(self.device))
+                    self.files[i] = safe_open(path, framework="pt", device=device)
         self.num_params = 0
 
     def __getitem__(self, name):
         if self.rename_dict is not None: name = self.rename_dict[name]
         file_id = self.name_map[name]
         param = self.files[file_id].get_tensor(name)
-        if self.torch_dtype is not None and isinstance(param, torch.Tensor):
-            param = param.to(self.torch_dtype)
-        if isinstance(param, torch.Tensor) and param.device.type == "cpu":
-            param = param.clone()
-        if isinstance(param, torch.Tensor):
-            self.num_params += param.numel()
-        if self.num_params > self.buffer_size:
-            self.flush_files()
+        if self.pin_memory and isinstance(param, torch.Tensor) and param.device.type == "cpu":
+            if self.torch_dtype is not None and param.dtype != self.torch_dtype:
+                param = param.to(self.torch_dtype)
+            param = _pin_exact(param)
+        else:
+            if self.torch_dtype is not None and isinstance(param, torch.Tensor):
+                param = param.to(self.torch_dtype)
+            if isinstance(param, torch.Tensor) and param.device.type == "cpu":
+                param = param.clone()
+        with self._lock:
+            if isinstance(param, torch.Tensor):
+                self.num_params += param.numel()
+            if self.num_params > self.buffer_size:
+                self.flush_files()
         return param
 
     def fetch_rename_dict(self, state_dict_converter):
@@ -93,3 +117,44 @@ class DiskMap:
             return x in self.rename_dict
         else:
             return x in self.name_map
+
+
+class SliceDiskMap(DiskMap):
+    """DiskMap that reads only a requested row slice of selected keys.
+
+    Generic partial-read tool: for keys in ``slices`` (key -> (start, stop) on dim 0)
+    it reads just that row range via safetensors get_slice (less I/O); other keys
+    read full like DiskMap. The slice map is caller-supplied — EP head-row sharding
+    is one consumer, but any partial-read use fits.
+    """
+
+    def __init__(self, path, device, slices, torch_dtype=None, state_dict_converter=None, buffer_size=10**9, *, pin_memory: bool = False):
+        super().__init__(path, device, torch_dtype=torch_dtype, state_dict_converter=state_dict_converter, buffer_size=buffer_size, pin_memory=pin_memory)
+        self.slices = slices
+
+    def __getitem__(self, name):
+        if name not in self.slices:
+            return super().__getitem__(name)
+        renamed = self.rename_dict[name] if self.rename_dict is not None else name
+        file_id = self.name_map[renamed]
+        start, stop = self.slices[name]
+        sl_view = self.files[file_id].get_slice(renamed)
+        if hasattr(sl_view, "__getitem__"):
+            param = sl_view[start:stop]
+        else:  # non-safetensors loader: fall back to full read + slice
+            param = self.files[file_id].get_tensor(renamed)[start:stop]
+        if self.pin_memory and isinstance(param, torch.Tensor) and param.device.type == "cpu":
+            if self.torch_dtype is not None and param.dtype != self.torch_dtype:
+                param = param.to(self.torch_dtype)
+            param = _pin_exact(param)
+        else:
+            if self.torch_dtype is not None and isinstance(param, torch.Tensor):
+                param = param.to(self.torch_dtype)
+            if isinstance(param, torch.Tensor) and param.device.type == "cpu":
+                param = param.clone()
+        with self._lock:
+            if isinstance(param, torch.Tensor):
+                self.num_params += param.numel()
+            if self.num_params > self.buffer_size:
+                self.flush_files()
+        return param

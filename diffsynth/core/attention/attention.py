@@ -35,7 +35,7 @@ def local_attention_forward(q, k, v, q_pattern="b n s d", k_pattern="b n s d", v
         # Token axis of each layout, e.g. "b n s d" -> 2.
         q_dim, k_dim, v_dim, out_dim = (pattern.split().index("s") for pattern in (q_pattern, k_pattern, v_pattern, out_pattern))
         # Allocate in the input layout: segments may not cover a padded tail.
-        out = torch.empty_like(q)
+        out = torch.zeros_like(q)
         for start, stop in zip(bounds[:-1], bounds[1:]):
             if stop == start:
                 continue
@@ -71,9 +71,30 @@ def local_attention_forward(q, k, v, q_pattern="b n s d", k_pattern="b n s d", v
     return backend.func(q, k, v, q_pattern, k_pattern, v_pattern, out_pattern, dims, **kwargs)
 
 
-def attention_forward(q, k, v, q_pattern="b n s d", k_pattern="b n s d", v_pattern="b n s d", out_pattern="b n s d", dims=None, attn_mask=None, scale=None, is_causal=False, compatibility_mode=False, window_size=None, use_flex=False, score_mod=None, cu_seqlens=None):
+def attention_forward(
+    q,
+    k,
+    v,
+    q_pattern="b n s d",
+    k_pattern="b n s d",
+    v_pattern="b n s d",
+    out_pattern="b n s d",
+    dims=None,
+    attn_mask=None,
+    scale=None,
+    is_causal=False,
+    compatibility_mode=False,
+    window_size=None,
+    use_flex=False,
+    score_mod=None,
+    cu_seqlens=None,
+    customized_attention_forward=None,
+):
     from ..distributed.sp_state import current_sequence_parallel_state
 
+    # customized_attention_forward replaces local_attention_forward (no-SP direct call
+    # and SP local_attention callback); signature: local_fn(q, k, v, q_pattern, k_pattern, v_pattern, out_pattern, **attn_kwargs).
+    local_fn = customized_attention_forward if customized_attention_forward is not None else local_attention_forward
     attn_kwargs = {
         "dims": dims, "attn_mask": attn_mask, "scale": scale, "is_causal": is_causal,
         "compatibility_mode": compatibility_mode, "window_size": window_size,
@@ -82,11 +103,11 @@ def attention_forward(q, k, v, q_pattern="b n s d", k_pattern="b n s d", v_patte
     sp_state = current_sequence_parallel_state()
     if sp_state is None or not sp_state.attention_parallel:
         # No sharded stack, or a replicated-K/V submodule inside one: run the local kernel.
-        return local_attention_forward(q, k, v, q_pattern, k_pattern, v_pattern, out_pattern, **attn_kwargs)
+        return local_fn(q, k, v, q_pattern, k_pattern, v_pattern, out_pattern, **attn_kwargs)
 
     return sp_state.backend.forward(
         q, k, v,
-        local_attention=local_attention_forward,
+        local_attention=local_fn,
         q_pattern=q_pattern, k_pattern=k_pattern, v_pattern=v_pattern, out_pattern=out_pattern,
         **attn_kwargs,
     )

@@ -34,6 +34,14 @@ DIFFSYNTH_MODEL_BASE_PATH="./path_to_my_models" python xxx.py
 
 硬盘直连中的 Buffer 大小，默认是 1B（1000000000），数值越大，占用内存越大，速度越快。
 
+## `DIFFSYNTH_PREFETCH_DEPTH`
+
+异步权重预取的深度（提前预取多少个模块），默认是 `1`，设为 `0` 可关闭。启用后，流式模块（未常驻 GPU 的层）在计算的同时，后续模块的权重由后台线程在独立设备 stream 上异步拷贝到 GPU，把权重搬运与计算重叠以隐藏拷贝耗时，适用于 CPU Offload 与 Disk Offload（Disk Offload 的盘读也在后台线程完成）。深度越大，在途副本越多，显存占用越高。设备后端不支持所需 stream/显存 API 时预取自动关闭并给出一次警告。
+
+## `DIFFSYNTH_PREFETCH_MIN_BYTES`
+
+参与异步预取的模块自有权重字节数下限，默认是 `67108864`（64 MiB）。只有不小于该值的流式模块才会被预取，更小的模块直接同步拷贝。
+
 ## `DIFFSYNTH_DOWNLOAD_SOURCE`
 
 远程模型下载源，可设置为 `modelscope` 或 `huggingface`，控制模型下载的来源，默认值为 `modelscope`。
