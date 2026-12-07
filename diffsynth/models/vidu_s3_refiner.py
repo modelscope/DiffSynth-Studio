@@ -274,23 +274,14 @@ class ViduS3Refiner(nn.Module):
             for _ in range(num_layers)
         )
         self.final_layer = FinalLayer(hidden_size, video_channels)
-        self.upscaler = LatentUpscaler(video_channels, upscaler_channels, upscaler_blocks).float()
+        self.upscaler = LatentUpscaler(video_channels, upscaler_channels, upscaler_blocks)
         self._adaln_precomputed = False
-        self._upscaler_master = None
         self.reset()
 
     def load_state_dict(self, state_dict, strict=True, assign=False):
         out = super().load_state_dict(state_dict, strict=strict, assign=assign)
-        self._upscaler_master = {k: v.detach().clone() for k, v in self.upscaler.state_dict().items()}
+        self.upscaler.to(self.dtype)
         return out
-
-    def _apply(self, fn, recurse=True):
-        super()._apply(fn, recurse)
-        # upscaler stays fp32; model.to(bf16) must not downcast it
-        if self._upscaler_master is not None:
-            dev = next(self.upscaler.parameters()).device
-            self.upscaler.load_state_dict({k: v.to(device=dev) for k, v in self._upscaler_master.items()}, assign=True)
-        return self
 
     def ensure_precomputed(self, device):
         if self._adaln_precomputed:

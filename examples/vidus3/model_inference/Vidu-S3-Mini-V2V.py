@@ -1,9 +1,17 @@
+import os
+# Attention backend. Replace with any available implementation, e.g.
+# "flash_attention_3", "flash_attention_2", "sage_attention", "xformers", "torch".
+os.environ["DIFFSYNTH_ATTENTION_IMPLEMENTATION"] = "sage_attention_8bit"
+
 import torch
-import imageio.v2 as imageio
+from diffsynth.utils.data import VideoData
 from PIL import Image
 from diffsynth.pipelines.vidu_s3_editing import ViduS3EditingPipeline, ModelConfig
+from diffsynth.core.attention.registry import register_attention_implementation
+from diffsynth.utils.custom_ops import sage_attention_8bit
 from diffsynth.utils.data.audio_video import write_video_audio
 
+register_attention_implementation("sage_attention_8bit", sage_attention_8bit)
 pipe = ViduS3EditingPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
     model_configs=[
@@ -16,8 +24,8 @@ pipe = ViduS3EditingPipeline.from_pretrained(
     tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./"),
 )
 prompt = open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_prompt.txt").read()
-reader = imageio.get_reader("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_source.mp4")
-video = torch.stack([torch.from_numpy(f).permute(2, 0, 1).float() / 127.5 - 1 for f in reader][:25])
+video_data = VideoData("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_source.mp4")
+video = [video_data[i] for i in range(241)]  # ~10s at 24fps (4k+1 frames)
 reference_images = [
     Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_subject.webp"),
     Image.open("data/diffsynth_example_dataset/vidus3/Vidu-S3-Mini-V2V/editing_example_background.png"),

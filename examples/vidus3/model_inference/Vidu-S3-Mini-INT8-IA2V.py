@@ -1,8 +1,15 @@
+import os
+# Attention backend. Replace with any available implementation, e.g.
+# "flash_attention_3", "flash_attention_2", "sage_attention", "xformers", "torch".
+os.environ["DIFFSYNTH_ATTENTION_IMPLEMENTATION"] = "sage_attention_8bit"
+
 import json
 import torch
 from diffsynth.utils.data.audio import read_audio, convert_to_stereo
 from PIL import Image
 from diffsynth.pipelines.vidu_s3 import ViduS3AvatarPipeline, ModelConfig
+from diffsynth.core.attention.registry import register_attention_implementation
+from diffsynth.utils.custom_ops import sage_attention_8bit
 from diffsynth.utils.data.audio_video import write_video_audio
 
 def load_timeline(path):
@@ -10,6 +17,7 @@ def load_timeline(path):
     return [seg["prompt"] for seg in data], [seg["time_range"] for seg in data]
 
 
+register_attention_implementation("sage_attention_8bit", sage_attention_8bit)
 pipe = ViduS3AvatarPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
     model_configs=[

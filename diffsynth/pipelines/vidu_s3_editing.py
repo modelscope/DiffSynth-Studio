@@ -3,7 +3,6 @@ import math
 from collections.abc import Callable
 
 import torch
-import torch.nn.functional as F
 from PIL import Image
 from tqdm import tqdm
 
@@ -19,11 +18,6 @@ from ..models.vidu_s3_light_vae import ViduS3LightVAE
 from ..models.wan_video_vae import WanVideoVAE38
 from ..models.vidu_s3_kernels import video_rotary, temporal_rotary
 from .vidu_s3 import ViduS3AvatarUnit_InputImageEmbedder, ViduS3AvatarUnit_PromptEmbedder
-
-
-def editing_resolution(area, width, height):
-    scale = math.sqrt(area / (width * height))
-    return max(1, int(height * scale / 16)) * 16, max(1, int(width * scale / 16)) * 16
 
 
 class ViduS3EditingPipeline(BasePipeline):
@@ -80,9 +74,8 @@ class ViduS3EditingPipeline(BasePipeline):
     def __call__(
         self,
         prompt: str,
-        video: torch.Tensor,
+        video: list[Image.Image],
         reference_images: list[Image.Image] | None = None,
-        num_frames: int | None = None,
         height: int = 512,
         width: int = 512,
         seed: int = 42,
@@ -91,7 +84,7 @@ class ViduS3EditingPipeline(BasePipeline):
     ):
         inputs_shared = {
             "prompt": prompt, "video": video, "reference_images": reference_images,
-            "num_frames": num_frames, "height": height, "width": width,
+            "height": height, "width": width,
             "seed": seed, "rand_device": rand_device, "cfg_scale": 1.0,
         }
         inputs_posi, inputs_nega = {}, {}
@@ -102,7 +95,7 @@ class ViduS3EditingPipeline(BasePipeline):
         else:
             latents = self.generate_editing(inputs_shared, progress_bar_cmd)
         frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
-        return frames
+        return self.vae_output_to_video(frames, pattern="T C H W")
 
     def refine_and_decode(self, inputs, latents, progress_bar_cmd):
         refiner = self.refiner_dit
@@ -123,7 +116,7 @@ class ViduS3EditingPipeline(BasePipeline):
             decoded.append(frames.cpu())
             start += window.shape[2]
         light_vae.decode_streaming_finish()
-        return self.vae_output_to_video(torch.cat(decoded), pattern="T C H W")
+        return torch.cat(decoded)
 
     def generate_editing(self, inputs, progress_bar_cmd):
         dit = self.dit
@@ -134,7 +127,7 @@ class ViduS3EditingPipeline(BasePipeline):
         latents = []
         for chunk in progress_bar_cmd(range(chunks), desc="Editing backbone"):
             prefill = chunk == 0
-            source_frame, pos, height, width, device, dtype = prepare_editing_chunk(dit, chunk, prefill, self.torch_dtype, **inputs)
+            source_frame, pos, height, width, device, dtype = prepare_editing_chunk(dit, chunk, prefill, self.device, self.torch_dtype, **inputs)
             noise = inputs["noise"]
             video = noise[chunk * height * width: (chunk + 1) * height * width].to(device)
             for progress_id in range(len(self.scheduler.timesteps) - 1):
@@ -146,7 +139,7 @@ class ViduS3EditingPipeline(BasePipeline):
             if len(cache) > dit.sink_chunks + dit.window_chunks:
                 cache = cache[:dit.sink_chunks] + cache[-dit.window_chunks:]
             dit.editing_cache = cache
-            latents.append(video.T.reshape(1, 48, 1, height, width).contiguous())
+            latents.append(video.to(dtype).T.reshape(1, 48, 1, height, width).contiguous())
         return latents
 
     def generate_editing_moe(self, inputs, progress_bar_cmd):
@@ -178,13 +171,12 @@ class ViduS3EditingPipeline(BasePipeline):
 
 class ViduS3EditingUnit_ShapeChecker(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("video", "num_frames", "height", "width"),
+        super().__init__(input_params=("video", "height", "width"),
                          output_params=("height", "width", "num_frames", "duration", "grid"))
 
-    def process(self, pipe, video, num_frames, height, width):
-        frames = video.shape[0] if isinstance(video, torch.Tensor) else num_frames
-        inference_frames = max(9, frames)
-        height, width, inference_frames = pipe.check_resize_height_width(height, width, inference_frames)
+    def process(self, pipe, video, height, width):
+        frames = (len(video) - 1) // 4 * 4 + 1
+        height, width, inference_frames = pipe.check_resize_height_width(height, width, frames)
         return {"height": height, "width": width, "num_frames": inference_frames, "duration": frames / 24,
                 "grid": (height // 16, width // 16)}
 
@@ -207,33 +199,32 @@ class ViduS3EditingUnit_InputVideoEmbedder(PipelineUnit):
 
     def process(self, pipe, video, height, width, num_frames):
         pipe.load_models_to_device(self.onload_model_names)
-        if not isinstance(video, torch.Tensor):
-            raise ValueError("editing video must be a [T,3,H,W] or [3,T,H,W] tensor in [-1,1]")
-        pixels = video.float()
-        if pixels.ndim == 4:
-            pixels = pixels.permute(1, 0, 2, 3).unsqueeze(0)
-        pixels = F.interpolate(pixels[0], size=(height, width), mode="bilinear", align_corners=False, antialias=True)
-        pixels = pixels.unsqueeze(0)
-        n = pixels.shape[2]
-        if n < num_frames:
-            pixels = torch.cat([pixels, pixels[:, :, -1:].expand(-1, -1, num_frames - n, -1, -1)], dim=2)
+        frames = [frame.convert("RGB").resize((width, height), Image.BICUBIC) for frame in video[:num_frames]]
+        pixels = pipe.preprocess_video(frames, torch_dtype=torch.float32, device=pipe.device)
         return {"source_latent": pipe.vae.encode([pixels[0].to(dtype=torch.bfloat16)], device=pipe.device)}
 
 
 class ViduS3EditingUnit_ReferenceEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("reference_images", "height", "width"),
+        super().__init__(input_params=("reference_images", "source_latent", "height", "width"),
                          output_params=("reference_latents",), onload_model_names=("vae",))
 
-    def process(self, pipe, reference_images, height, width):
+    @staticmethod
+    def editing_resolution(area, width, height):
+        scale = math.sqrt(area / (width * height))
+        return max(1, int(height * scale / 16)) * 16, max(1, int(width * scale / 16)) * 16
+
+    def process(self, pipe, reference_images, source_latent, height, width):
         pipe.load_models_to_device(self.onload_model_names)
         refs = reference_images or ()
-        if not 1 <= len(refs) <= 2:
-            raise ValueError("Editing requires one or two reference images")
+        if len(refs) > 2:
+            raise ValueError("Editing supports up to two reference images")
+        if not refs:
+            return {"reference_latents": (source_latent[:, :, :1],)}
         ref_latents = []
         for r in refs:
             rw, rh = r.size
-            r_height, r_width = editing_resolution(height * width, rw, rh)
+            r_height, r_width = self.editing_resolution(height * width, rw, rh)
             ref_latents.append(pipe.vae.encode([ViduS3AvatarUnit_InputImageEmbedder.load_image_tensor(pipe, r, r_height, r_width, resample=Image.BILINEAR)[0].to(dtype=torch.bfloat16)], device=pipe.device))
         return {"reference_latents": tuple(ref_latents)}
 
@@ -251,8 +242,7 @@ class ViduS3EditingUnit_NoiseInitializer(PipelineUnit):
         return {"noise": noise}
 
 
-def prepare_editing_chunk(dit, chunk, prefill, dtype, grid, source_latent, reference_latents, captions, **kwargs):
-    device = kwargs["noise"].device
+def prepare_editing_chunk(dit, chunk, prefill, device, dtype, grid, source_latent, reference_latents, captions, **kwargs):
     dit.ensure_precomputed(device)
     height, width = grid
     head_dim = dit.patch_embed[0].out_features // dit.num_heads
