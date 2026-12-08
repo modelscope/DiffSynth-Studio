@@ -75,6 +75,8 @@ destroy_parallel()                               # 释放本模块创建的通�
 | `get_cfg_group()` | CFG 轴的组；该轴未启用时为 `None` |
 | `get_sequence_rank()` / `get_sequence_world_size()` | 本进程在序列轴内的序号 / 该轴的 rank 数；轴未启用时为 `0` / `1` |
 | `get_cfg_rank()` / `get_cfg_world_size()` | 同上，针对 CFG 轴 |
+| `get_expert_group()` / `get_expert_rank()` / `get_expert_world_size()` | EP 轴（SP 组的子块）；EP 未启用时为 `None` / `0` / `1` |
+| `get_fsdp_mesh()` / `get_fsdp_rank()` | FSDP 用的 sequence 子 mesh 及本进程在其中序号；无多 rank 子 mesh 时为 `None` / `0` |
 
 **轴未启用时组为 `None`**，而不是一个只有本进程的组。判断某个轴是否可用，直接判组是否为 `None`。
 
@@ -86,18 +88,61 @@ destroy_parallel()                               # 释放本模块创建的通�
 
 `init_parallel` 由 pipeline 的 `from_pretrained(..., parallel_config=...)` 内部调用。
 
-### 轴的划分
+### 轴的划分与组合规则
 
-两个轴都启用时，用命名维度的 `DeviceMesh` 划分，维度顺序为 `("cfg", "sequence")`：
+四个轴按是否独立分为两类：
+
+* **独立轴**：`CFG` 与 `SP`。它们是 `DeviceMesh` 的两个维度，**相乘决定 world size**：`world_size = cfg_size × sp_size`。
+* **派生轴**：`EP` 与 `FSDP`。它们**复用 SP 轴的 rank，不增加 world size**，都派生在 SP 组内部。
+
+```
+world = CFG × SP                      ← 只有这两个独立轴相乘
+├─ CFG 组（外层，mesh["cfg"]）          切正负支，size = cfg_size
+└─ SP 组（内层，mesh["sequence"]）      切 token，size = sp_size
+     ├─ EP 组   SP 组的连续子块         切 expert，sp_size % ep_size == 0
+     └─ FSDP    = SP 组本身             切参数，复用 sequence 子 mesh
+```
+
+两个独立轴用命名维度的 `DeviceMesh` 划分，维度顺序为 `("cfg", "sequence")`：
 
 * **序列轴在最内层**，拿到相邻的 rank。它每个 block 都要做 all-to-all，通信最频繁。
 * **CFG 轴在外层**，rank 跨步。它每步只交换一次预测结果。
 
-`world_size = cfg_size × sp_size`。以 8 卡、`cfg_size=2` 为例：序列轴是 `[0,1,2,3]` 与 `[4,5,6,7]`，CFG 轴是 `[0,4]`、`[1,5]`、`[2,6]`、`[3,7]`。
-
-只有一个轴的 size 大于 1 时，那个轴覆盖全部 rank，直接用 world 组，不额外建子组。
+以 8 卡、`cfg_size=2` 为例：序列轴是 `[0,1,2,3]` 与 `[4,5,6,7]`，CFG 轴是 `[0,4]`、`[1,5]`、`[2,6]`、`[3,7]`。只有一个轴的 size 大于 1 时，那个轴覆盖全部 rank，直接用 world 组，不额外建子组。
 
 组的划分在 `init_parallel` 时一次完成，之后取组只是查表。各 rank 拿到的是**自己所属**的那个子组——`DeviceMesh` 按本进程的全局 rank 选定，调用方不需要判断。
+
+| 轴 | 取组方法 | 与 SP 的关系 | 切分对象 |
+| --- | --- | --- | --- |
+| EP | `get_expert_group()` / `get_expert_rank()` / `get_expert_world_size()` | **真子集**：SP rank 均分成 `sp_size / ep_size` 个块，每块 `ep_size` 卡 | MoE expert（按 head 分片）|
+| FSDP | `get_fsdp_mesh()` / `get_fsdp_rank()` | **同组**：直接用 `mesh["sequence"]` 子 mesh，与 SP 同一批 rank | 模型参数（`fully_shard` 每个重复 block）|
+
+EP 组的建立在 `init_parallel` 内完成：取 SP 组的 rank 列表，按 `ep_size` 切连续块，对每块调 `new_group`（每个 rank 都进入每一次 `new_group` 调用，这是 collective 语义）。要求 `sp_size % ep_size == 0`，否则报错。
+
+#### 为什么派生轴必须挂在 SP 内
+
+不同轴的集合通信会互相干扰，途径有二：
+
+1. **Collective 死锁**：all-to-all / `new_group` 是 collective，组成员必须以一致顺序进入。EP 组若是 SP 组的干净子集，各 rank 的 SP 通信与 EP 通信层次一致，不会交错死锁。
+2. **Token 归属不一致**：SP attention 后每 rank 持 `S / sp_size` 个 token（切分态）。MoE 要在 EP 组内把这些 token 路由到 expert 持有者，EP 组必须均分 SP rank、每组持一套完整 expert 分片、合起来覆盖全部 token——这正是 `sp_size % ep_size == 0` 的作用。
+
+因此独立轴（CFG、SP）之间正交相乘，派生轴（EP、FSDP）与 SP 之间用嵌套/同组约束固定关系。**约束存在于自由轴之间**：SP 是独立轴，EP 相对 SP 的关系必须显式约束。
+
+#### 组合兼容矩阵
+
+| 组合 | 兼容 | 原因 |
+| --- | --- | --- |
+| SP + EP | ✅ | EP ⊂ SP，切 token vs 切 expert，对象正交 |
+| SP + FSDP | ✅ | 同组，切 token vs 切参数，时机不同（FSDP 在 forward 前 all-gather 参数）|
+| CFG + SP / EP / FSDP | ✅ | CFG 是外层独立轴，切 batch 的正负支，与内层各轴正交 |
+| EP + FSDP | ❌ | 两者都复用 SP rank 且**都切参数**（EP 切 expert、FSDP 切全部），expert 参数上冲突；loader 显式报错 |
+| EP + quantize | ❌ | expert 分片与量化布局冲突；loader 显式报错 |
+
+#### 整除约束汇总
+
+* `sp_size % ep_size == 0`：EP 组均分 SP rank。
+* attention head 数 `% sp_size == 0`：Ulysses 按头切分（GQA 下 Q/KV 头数都要满足）。
+* MoE head 数 `% ep_size == 0`：EP 按 MoE head 分片 expert。
 
 ## 集合通信原语：`all_to_all_4d`、`all_gather_sequence`
 

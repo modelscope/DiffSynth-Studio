@@ -23,9 +23,25 @@ class CFGParallelConfig:
 
 
 @dataclass(frozen=True)
+class FSDPConfig:
+    components: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ExpertParallelConfig:
+    ep_size: int = 1
+
+    def __post_init__(self):
+        if self.ep_size < 1:
+            raise ValueError(f"ep_size must be >= 1, got {self.ep_size}")
+
+
+@dataclass(frozen=True)
 class ParallelConfig:
     sequence: SequenceParallelConfig | None = None
     cfg: CFGParallelConfig | None = None
+    fsdp: FSDPConfig | None = None
+    expert: ExpertParallelConfig | None = None
     timeout_seconds: int = 1800
 
     def __post_init__(self):
@@ -39,3 +55,11 @@ class ParallelConfig:
     @property
     def cfg_enabled(self) -> bool:
         return self.cfg is not None
+
+    @property
+    def fsdp_enabled(self) -> bool:
+        return self.fsdp is not None
+
+    @property
+    def expert_enabled(self) -> bool:
+        return self.expert is not None and self.expert.ep_size > 1

@@ -200,6 +200,25 @@ If you are a model developer and want to control the VRAM management granularity
 
 VRAM management can be combined with model quantization. Quantization introduces precision loss, but it allows more model parameters to reside in VRAM, thereby avoiding the speed loss caused by offloading to RAM and disk. Please refer to [Model Quantization](./Quantization.md).
 
+## Pinned Memory
+
+Under CPU Offload and Disk Offload, weights must be copied from host memory to the GPU before computation. Default pageable memory uses a slower synchronous copy path; setting `pin_memory=True` in `ModelConfig` places the CPU-side weights in page-locked (pinned) memory, so H2D copies use fast asynchronous DMA and can overlap with compute.
+
+```python
+ModelConfig(model_id="Qwen/Qwen-Image", origin_file_pattern="transformer/diffusion_pytorch_model*.safetensors", pin_memory=True, **vram_config)
+```
+
+Pinned memory is resident and non-swappable, occupying the corresponding host memory. With Disk Offload, enabling `pin_memory` stages weights through CPU and page-locks them before uploading to the GPU.
+
+## Asynchronous Weight Prefetch
+
+With streaming offload (dynamic VRAM management or Disk Offload), the framework can copy upcoming modules' weights to the GPU ahead of time on a background worker, overlapping with the current module's compute to hide weight-transfer time. Prefetch applies to both CPU Offload and Disk Offload (disk reads also run on the background worker). Two environment variables control it:
+
+* `DIFFSYNTH_PREFETCH_DEPTH`: prefetch depth (how many modules to prefetch ahead), default `1`; set `0` to disable. A larger depth keeps more in-flight replicas and uses more GPU memory.
+* `DIFFSYNTH_PREFETCH_MIN_BYTES`: minimum own-weight byte size for a module to be prefetched, default `67108864` (64 MiB); smaller modules are copied synchronously.
+
+See [Environment Variables](./Environment_Variables.md).
+
 ## Choosing the Best Inference Solution
 
 ```mermaid

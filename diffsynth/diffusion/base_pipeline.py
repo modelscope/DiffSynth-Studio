@@ -89,6 +89,8 @@ class BasePipeline(torch.nn.Module):
         
         
     def to(self, *args, **kwargs):
+        if self.parallel_config is not None and self.parallel_config.fsdp_enabled:
+            raise ValueError("FSDP2-sharded weights cannot be moved or retyped by `.to()`.")
         device, dtype, non_blocking, convert_to_format = torch._C._nn._parse_to(*args, **kwargs)
         if device is not None:
             self.device = device
@@ -327,6 +329,7 @@ class BasePipeline(torch.nn.Module):
                 state_dict=model_config.state_dict,
                 quantize=model_config.quantize,
                 parallel_config=parallel_config,
+                pin_memory=model_config.pin_memory,
             )
         return model_pool
     
@@ -340,7 +343,8 @@ class BasePipeline(torch.nn.Module):
     
     
     def _cfg_parallel_model_fn(self, model_fn, cfg_scale, inputs_shared, inputs_posi, inputs_nega, cfg_group, **inputs_others):
-        if cfg_scale == 1.0:
+        scales = cfg_scale if isinstance(cfg_scale, (tuple, list)) else (cfg_scale,)
+        if all(s == 1.0 for s in scales):
             raise ValueError(
                 "CFG parallelism requires cfg_scale != 1; without guidance there is no negative branch "
                 "to run on the other ranks. Set cfg_scale > 1 or disable CFG parallelism."
@@ -359,9 +363,15 @@ class BasePipeline(torch.nn.Module):
 
         # Every rank ends up with both branches, so the combine and the scheduler step stay local.
         noise_pred_posi, noise_pred_nega = self._exchange_cfg_branches(branch_pred, cfg_group)
-        if isinstance(noise_pred_posi, tuple):
-            return tuple(n + cfg_scale * (p - n) for p, n in zip(noise_pred_posi, noise_pred_nega))
-        return noise_pred_nega + cfg_scale * (noise_pred_posi - noise_pred_nega)
+        return self._combine_cfg(noise_pred_posi, noise_pred_nega, cfg_scale)
+
+    @staticmethod
+    def _combine_cfg(posi, nega, cfg_scale):
+        # cfg_scale may be a scalar or a per-output tuple (e.g. separate video/audio scales).
+        if isinstance(posi, tuple):
+            scales = cfg_scale if isinstance(cfg_scale, (tuple, list)) else (cfg_scale,) * len(posi)
+            return tuple(n + s * (p - n) for p, n, s in zip(posi, nega, scales))
+        return nega + cfg_scale * (posi - nega)
 
     def _exchange_cfg_branches(self, branch_pred, cfg_group):
         """All-gather the branch this rank ran into the (positive, negative) pair."""
@@ -387,22 +397,16 @@ class BasePipeline(torch.nn.Module):
         if inputs_shared.get("positive_only_lora", None) is not None:
             self.clear_lora(verbose=0)
             
-        if cfg_scale != 1.0:
+        scales = cfg_scale if isinstance(cfg_scale, (tuple, list)) else (cfg_scale,)
+        if any(s != 1.0 for s in scales):
             # Negative side forward
             if inputs_shared.get("negative_only_lora", None) is not None:
                 self.load_lora(self.dit, state_dict=inputs_shared["negative_only_lora"], verbose=0)
             noise_pred_nega = model_fn(**inputs_nega, **inputs_shared, **inputs_others)
             if inputs_shared.get("negative_only_lora", None) is not None:
                 self.clear_lora(verbose=0)
-            
-            if isinstance(noise_pred_posi, tuple):
-                # Separately handling different output types of latents, eg. video and audio latents.
-                noise_pred = tuple(
-                    n_nega + cfg_scale * (n_posi - n_nega)
-                    for n_posi, n_nega in zip(noise_pred_posi, noise_pred_nega)
-                )
-            else:
-                noise_pred = noise_pred_nega + cfg_scale * (noise_pred_posi - noise_pred_nega)
+
+            noise_pred = self._combine_cfg(noise_pred_posi, noise_pred_nega, cfg_scale)
         else:
             noise_pred = noise_pred_posi
         return noise_pred

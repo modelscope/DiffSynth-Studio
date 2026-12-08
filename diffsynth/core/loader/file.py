@@ -1,6 +1,6 @@
-from safetensors import safe_open
 import torch, hashlib, json
 from ..device import resolve_device
+from ..vram.safetensors_io import SafetensorsFile, read_safetensors_header
 
 
 def load_state_dict(file_path, torch_dtype=None, device="cpu", pin_memory=False, verbose=0):
@@ -12,7 +12,7 @@ def load_state_dict(file_path, torch_dtype=None, device="cpu", pin_memory=False,
         if verbose >= 1:
             print(f"Loading file [started]: {file_path}")
         if file_path.endswith(".safetensors"):
-            state_dict = load_state_dict_from_safetensors(file_path, torch_dtype=torch_dtype, device=device)
+            state_dict = load_state_dict_from_safetensors(file_path, torch_dtype=torch_dtype, device=device, pin_memory=pin_memory)
         else:
             state_dict = load_state_dict_from_bin(file_path, torch_dtype=torch_dtype, device=device)
         # If load state dict in CPU memory, `pin_memory=True` will make `model.to("cuda")` faster.
@@ -24,14 +24,9 @@ def load_state_dict(file_path, torch_dtype=None, device="cpu", pin_memory=False,
     return state_dict
 
 
-def load_state_dict_from_safetensors(file_path, torch_dtype=None, device="cpu"):
-    state_dict = {}
-    with safe_open(file_path, framework="pt", device=str(resolve_device(device))) as f:
-        for k in f.keys():
-            state_dict[k] = f.get_tensor(k)
-            if torch_dtype is not None:
-                state_dict[k] = state_dict[k].to(torch_dtype)
-    return state_dict
+def load_state_dict_from_safetensors(file_path, torch_dtype=None, device="cpu", pin_memory=False):
+    with SafetensorsFile(file_path, device=resolve_device(device)) as f:
+        return f.materialize(dtype=torch_dtype, pin_memory=pin_memory)
 
 
 def load_metadata_from_safetensors(file_path):
@@ -41,8 +36,8 @@ def load_metadata_from_safetensors(file_path):
             for key, value in load_metadata_from_safetensors(file_path_).items():
                 metadata[key] = merge_metadata_value(metadata[key], value) if key in metadata else value
         return metadata
-    with safe_open(file_path, framework="pt", device="cpu") as f:
-        return f.metadata() or {}
+    _, metadata, _ = read_safetensors_header(file_path)
+    return metadata or {}
 
 
 def merge_metadata_value(old_value, new_value):
@@ -106,11 +101,8 @@ def load_keys_dict(file_path):
 
 
 def load_keys_dict_from_safetensors(file_path):
-    keys_dict = {}
-    with safe_open(file_path, framework="pt", device="cpu") as f:
-        for k in f.keys():
-            keys_dict[k] = f.get_slice(k).get_shape()
-    return keys_dict
+    entries, _, _ = read_safetensors_header(file_path)
+    return {name: list(info.shape) for name, info in entries.items()}
 
 
 def convert_state_dict_to_keys_dict(state_dict):

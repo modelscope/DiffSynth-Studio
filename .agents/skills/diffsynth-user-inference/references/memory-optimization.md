@@ -237,7 +237,7 @@ component = ModelConfig(path=component_safetensors, **disk_config)
 - 分片列表必须完整，converter 必须能在 key→key 的字符串映射上执行；仅改名/筛选通常可行，reshape、拼接、数值运算等转换不满足这种路径。不是只要后缀正确就兼容。
 - `offload=disk, onload=cpu` 会在 onload 阶段把所用组件权重缓存到 CPU；与两个阶段都为 disk 的配置资源成本不同。官方 example 使用该布局时必须算 RAM。
 - preparing 允许在 GPU 保留已读取层；阈值不足则计算时暂读。根参数、当前层、解码激活、OS 缓存仍需资源，最小计算层也放不下时 Disk 无法解决。
-- `DIFFSYNTH_DISK_MAP_BUFFER_SIZE` 控制 DiskMap 读取元素累计后的文件句柄刷新，单位是元素数，不是精确的 RAM 字节上限，也不是自动磁盘容量配额。
+- `DIFFSYNTH_DISK_MAP_BUFFER_SIZE` 已废弃：DiskMap 现在用 `pread` 按 Tensor 读取、无库内缓存，`flush_files` 是空操作，该变量不再影响 RAM 或速度。真正决定 Disk Offload 常驻 RAM 的是当前正在计算的 Layer 大小。
 - **量化 + Disk 只支持匹配的预量化 checkpoint**：4 bpp + CPU 的 RAM 不足、统一内存常驻不足或最初已量化时均核对该条件。加载器检查 `load_prequantized=True`，在线量化 + Disk 直接报错。量化包装层按层取回完整 packed 权重与量化状态，method、metadata 和排除层必须匹配。
 - 原精度分支保留原始 computation dtype，固定预量化分支保留原方法与 packed 状态，不能采用 `preparing_dtype=torch.float8_*` 的隐含有损暂存。文档/旧 helper 中可能有 FP8 默认值，以实际片段为准。
 

@@ -1963,6 +1963,42 @@ fibo_series = [
     },
 ]
 
+magi2_series = [
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="stable-audio-open-1.0/model.safetensors")
+        "model_hash": "0dba0fb808acabfe2de8cc2e9a7cd0e2",
+        "model_name": "magi2_audio_vae",
+        "model_class": "diffsynth.models.magi2_audio_vae.Magi2AudioVAE",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.magi2_audio_vae.Magi2AudioVAEStateDictConverter",
+    },
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="text_encoder/model*.safetensors")
+        "model_hash": "6291ec7cd2902e8cd3bea754bdfcee02",
+        "model_name": "magi2_text_encoder",
+        "model_class": "diffsynth.models.magi2_text_encoder.Magi2TextEncoder",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.magi2_text_encoder.Magi2TextEncoderStateDictConverter",
+    },
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="turbo_vae/turbo_vae.safetensors")
+        "model_hash": "6cd8a876c964a4de1cc046a043a134e4",
+        "model_name": "magi2_turbo_vaed",
+        "model_class": "diffsynth.models.magi2_turbo_vaed.Magi2TurboVAED",
+    },
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="preview/model-*.safetensors")
+        "model_hash": "f8b9a39ad1a1b8475c104987f415986b",
+        "model_name": "magi2_preview_dit",
+        "model_class": "diffsynth.models.magi2_preview_dit.Magi2PreviewDiT",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.magi2_preview_dit.Magi2PreviewDiTStateDictConverter",
+    },
+    {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="refiner/model-*.safetensors")
+        "model_hash": "8a077e639a7680a8d5766904f272eccf",
+        "model_name": "magi2_refiner_dit",
+        "model_class": "diffsynth.models.magi2_refiner_dit.Magi2RefinerDiT",
+    },
+]
+
 ming_image_series = [
     {
         # Example: ModelConfig(model_id="inclusionAI/Ming-Image-0.2-Design", origin_file_pattern="transformer/diffusion_pytorch_model*.safetensors")
@@ -1990,9 +2026,115 @@ ming_image_series = [
     },
 ]
 
+vidu_s3_series = [
+    {
+        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-mini/backbone/quantized/model-*.safetensors")
+        "model_hash": "546174e7cf29b5d23b0b4823c7746037",
+        "model_name": "vidu_s3_dit",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
+        "extra_kwargs": {},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
+    },
+    {
+        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-mini/backbone/quantized/model-*.safetensors")
+        "model_hash": "f519985400a4dc1c97431d9a0709bbba",
+        "model_name": "vidu_s3_dit",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
+        "extra_kwargs": {"task": "editing", "reference_embeddings": 0},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
+    },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="avatar-pro/bf16/model-*.safetensors")
+        "model_hash": "55358f6b69e253d3f0e82e03daab23bb",
+        "model_name": "vidu_s3_moe_dit",
+        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
+        "load_checkpoint_dtype": True,
+    },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="avatar-pro/quantized/model-*.safetensors")
+        "model_hash": "e66d5d697e828395c40026252a3b8c2c",
+        "model_name": "vidu_s3_moe_dit",
+        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
+        "extra_kwargs": {"task": "avatar"},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w4a8", "target_modules": ["x_qkv", "x_proj", "c_qkv", "c_proj", "a_qkv", "a_proj", "linear_fc1", "linear_fc2"]}]},
+    },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="editing-pro/bf16/model-*.safetensors")
+        "model_hash": "d49d25d734e267968a2ddda6dd8a539f",
+        "model_name": "vidu_s3_moe_dit",
+        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
+        "extra_kwargs": {"task": "editing", "reference_embeddings": 0, "dac_channels": 0, "speech_channels": 0, "rope_interpolate_factor": 1.0},
+        "load_checkpoint_dtype": True,
+    },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="editing-pro/quantized/model-*.safetensors")
+        "model_hash": "ef4245c42f9ae0f5509cfbe4c0cc80a8",
+        "model_name": "vidu_s3_moe_dit",
+        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
+        "extra_kwargs": {"task": "editing", "reference_embeddings": 0, "dac_channels": 0, "speech_channels": 0, "rope_interpolate_factor": 1.0},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w4a8", "target_modules": ["x_qkv", "x_proj", "c_qkv", "c_proj", "a_qkv", "a_proj", "linear_fc1", "linear_fc2"]}]},
+    },
+    {
+        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/avatar/quantized/model-*.safetensors")
+        "model_hash": "76a28fceeeec3252059f19de8889e836",
+        "model_name": "vidu_s3_refiner",
+        "model_class": "diffsynth.models.vidu_s3_refiner.ViduS3Refiner",
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
+    },
+    {
+        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/editing/quantized/model-*.safetensors")
+        "model_hash": "1bc305b9988292f55e418166c94ab95b",
+        "model_name": "vidu_s3_refiner",
+        "model_class": "diffsynth.models.vidu_s3_refiner.ViduS3Refiner",
+        "extra_kwargs": {"task": "editing", "dac_channels": 0, "rope_interpolate_factor": 1.0},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
+    },
+    {
+        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-mini/backbone/bf16/model-*.safetensors")
+        "model_hash": "53049d5a6dd578fb85a0baee504d92ba",
+        "model_name": "vidu_s3_dit",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
+    },
+    {
+        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-mini/backbone/bf16/model-*.safetensors")
+        "model_hash": "eed1ab0808ea5d1cdf87ec8eb999b81d",
+        "model_name": "vidu_s3_dit",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
+        "extra_kwargs": {"task": "editing", "reference_embeddings": 0},
+    },
+    {
+        # Example: ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="model-*.safetensors")
+        "model_hash": "b10a98b8d657d284067e499dc6d306f2",
+        "model_name": "vidu_s3_text_encoder",
+        "model_class": "diffsynth.models.vidu_s3_text_encoder.ViduS3TextEncoder",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.vidu_s3_text_encoder.ViduS3TextEncoderStateDictConverter",
+    },
+    {
+        # Example: ModelConfig(model_id="facebook/wav2vec2-base-960h", origin_file_pattern="model.safetensors")
+        "model_hash": "1f6d512b1bdea8940c4536502757c705",
+        "model_name": "vidu_s3_wav2vec",
+        "model_class": "diffsynth.models.vidu_s3_wav2vec.ViduS3Wav2Vec",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.vidu_s3_wav2vec.ViduS3Wav2VecStateDictConverter",
+    },
+    {
+        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="audio_vae/model.safetensors")
+        "model_hash": "e1511cc8233cae74a92fbdff2b722ef7",
+        "model_name": "vidu_s3_audio_vae",
+        "model_class": "diffsynth.models.vidu_s3_audio_vae.ViduS3AudioVAE",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.vidu_s3_audio_vae.ViduS3AudioVAEStateDictConverter",
+    },
+    {
+        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="lightvae/decoder.safetensors")
+        "model_hash": "0313d023fe9ef51ccd13b3dcc0c9b860",
+        "model_name": "vidu_s3_light_vae",
+        "model_class": "diffsynth.models.vidu_s3_light_vae.ViduS3LightVAE",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.vidu_s3_light_vae.ViduS3LightVAEStateDictConverter",
+    },
+]
+
 MODEL_CONFIGS = (
     stable_diffusion_xl_series + stable_diffusion_series + qwen_image_series + qwen_video_edit_series + wan_series + flux_series + flux2_series + ernie_image_series
     + z_image_series + ltx2_series + anima_series + mova_series + joyai_image_series + boogu_image_series + ace_step_series + hidream_o1_image_series
     + image_metrics_series + ideogram4_series + krea2_series + lingbot_video_series + minimax_h3_series + minimax_music3_series + sensenova_u1_series
-    + yue2_series + qwen_image_21_series + flux3_series + moss_image_series + fibo_series + minimax_h3_image_series + hiuni_series + ming_image_series
+    + yue2_series + qwen_image_21_series + flux3_series + moss_image_series + fibo_series + minimax_h3_image_series + hiuni_series + ming_image_series + magi2_series + vidu_s3_series
 )
