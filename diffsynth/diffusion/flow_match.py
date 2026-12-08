@@ -580,13 +580,15 @@ class HiDreamO1FlashScheduler(FlowMatchScheduler):
             noise = noise.clamp(min=-clip_val, max=clip_val)
         return noise
     
-    def step(self, model_output, timestep, sample):
+    def step(self, model_output, timestep, sample, *, generator=None):
         timestep_id = torch.argmin((self.timesteps - timestep).abs())
         sigma = self.sigmas[timestep_id]
         sigma_ = self.sigmas[timestep_id + 1] if timestep_id + 1 < len(self.sigmas) else 0
         denoised = sample - model_output * sigma
 
-        noise = self.clip_noise(torch.randn(denoised.shape, device=denoised.device, dtype=denoised.dtype))
+        noise_device = sample.device if generator is None else generator.device
+        noise = torch.randn(denoised.shape, generator=generator, device=noise_device, dtype=denoised.dtype).to(sample.device)
+        noise = self.clip_noise(noise)
         sample = sigma_ * noise * self.noise_scale_schedule[timestep_id] + (1.0 - sigma_) * denoised
         return sample
 
