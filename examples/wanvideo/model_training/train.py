@@ -25,6 +25,7 @@ class WanTrainingModule(DiffusionTrainingModule):
         task="sft",
         max_timestep_boundary=1.0,
         min_timestep_boundary=0.0,
+        tiled=False,
     ):
         super().__init__()
         # Warning
@@ -64,6 +65,7 @@ class WanTrainingModule(DiffusionTrainingModule):
         }
         self.max_timestep_boundary = max_timestep_boundary
         self.min_timestep_boundary = min_timestep_boundary
+        self.tiled = tiled
         
     def parse_extra_inputs(self, data, extra_inputs, inputs_shared):
         for extra_input in extra_inputs:
@@ -93,7 +95,9 @@ class WanTrainingModule(DiffusionTrainingModule):
             # Please do not modify the following parameters
             # unless you clearly know what this will cause.
             "cfg_scale": 1,
-            "tiled": False,
+            "tiled": self.tiled,
+            "tile_size": (30, 52),
+            "tile_stride": (15, 26),
             "rand_device": self.pipe.device,
             "use_gradient_checkpointing": self.use_gradient_checkpointing,
             "use_gradient_checkpointing_offload": self.use_gradient_checkpointing_offload,
@@ -124,6 +128,7 @@ def wan_parser():
     parser.add_argument("--min_timestep_boundary", type=float, default=0.0, help="Min timestep boundary (for mixed models, e.g., Wan-AI/Wan2.2-I2V-A14B).")
     parser.add_argument("--initialize_model_on_cpu", default=False, action="store_true", help="Whether to initialize models on CPU.")
     parser.add_argument("--framewise_decoding", default=False, action="store_true", help="Enable it if this model is a WanToDance global model.")
+    parser.add_argument("--tiled", default=False, action="store_true", help="Enable tiled VAE encoding during training to reduce VRAM usage.")
     return parser
 
 
@@ -181,6 +186,7 @@ if __name__ == "__main__":
         device="cpu" if (args.initialize_model_on_cpu or args.enable_model_cpu_offload) else accelerator.device,
         max_timestep_boundary=args.max_timestep_boundary,
         min_timestep_boundary=args.min_timestep_boundary,
+        tiled=args.tiled,
     )
     model_logger = ModelLogger(
         args.output_path,
