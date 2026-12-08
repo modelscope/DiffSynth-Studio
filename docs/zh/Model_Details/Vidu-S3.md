@@ -1,6 +1,6 @@
 # Vidu-S3
 
-Vidu-S3 是生数科技开源的实时视频生成模型，包含 Avatar（音频驱动人像动画）与 Editing（参考图引导视频编辑）两个任务，并共享任务专属 Refiner。Mini（Dense）规格提供 bf16 与 INT8 权重，采用 backbone + refiner 两级架构与 LightVAE 流式解码。
+Vidu-S3（[GensPI/Vidu-S3](https://huggingface.co/GensPI/Vidu-S3)）是生数科技开源的实时视频生成模型，包含 Avatar（音频驱动人像动画）与 Editing（参考图引导视频编辑）两个任务，并共享任务专属 Refiner。Mini（Dense）规格提供 bf16 与 INT8 权重；Pro（MoE）规格将原始 TP4 分片权重 repackage 为单卡原生 bf16 与 W4A8 权重（[DiffSynth-Studio/Vidu-S3-Repackage](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)），以支持单卡 offload 推理。两者均采用 backbone + refiner 两级架构与 LightVAE 流式解码。
 
 ## 安装
 
@@ -78,6 +78,10 @@ write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-IA2V.mp4", fps=24, a
 |[GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-IA2V.py)|-|-|-|-|
 |[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-V2V.py)|-|-|-|-|
 |[GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-V2V.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-IA2V.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-IA2V-W4A8.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-IA2V.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-V2V.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-V2V-W4A8.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-V2V.py)|-|-|-|-|
 
 ## 模型推理
 
@@ -162,7 +166,9 @@ Editing 无音频分支，输出为无声视频——如需声音请自行混入
 ### 量化与显存说明
 
 * Mini INT8 与 Refiner INT8 通过自定义量化后端 `vidu_w8a8_int8` 加载，采用混合 group size（fc1=128、fc2=64）。
-* 显存不足时使用 cpu/disk offload，disk offload 配置见 `model_inference_low_vram` 脚本。
+* Pro（MoE）W4A8 为单卡原生预量化权重，通过 `vidu_w4a8` 方法加载（4bit 符号-幅值打包 + G16 uint8 组 scale + fp32 通道 scale）；Pro bf16 为单卡原生全精度权重，无需 TP 切分。
+* 量化层的 fp32 scale 等原生 dtype 张量由 `DtypeGuardMixin` 与 device-only 搬运路径全程保持，见 [VRAM 管理](../API_Reference/core/vram.md)。
+* 显存不足时使用 cpu/disk offload，disk offload 配置见 `model_inference_low_vram` 脚本；Fast wrapper 提供 pin_memory 与异步权重预取加速。
 
 ### 样例数据集
 

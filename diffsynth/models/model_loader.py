@@ -60,9 +60,12 @@ class ModelPool:
         if shard and quantize is not None:
             raise ValueError(f"{config['model_name']}: FSDP2 cannot be combined with quantization")
         module_map = self.fetch_module_map(config["model_class"], vram_config)
+        # load_checkpoint_dtype: load every tensor in its checkpoint dtype (no downcast),
+        # for models whose guarded tensors must keep their native dtype.
+        torch_dtype = None if config.get("load_checkpoint_dtype") else vram_config["computation_dtype"]
         model = load_model(
             model_class, path, model_config,
-            vram_config["computation_dtype"],
+            torch_dtype,
             vram_config["computation_device"],
             state_dict_converter,
             use_disk_map=True,

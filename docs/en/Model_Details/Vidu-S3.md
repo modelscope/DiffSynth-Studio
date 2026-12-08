@@ -1,6 +1,6 @@
 # Vidu-S3
 
-Vidu-S3 is an open-source real-time video generation model from Shengshu Technology. It provides two tasks — Avatar (audio-driven portrait animation) and Editing (reference-image-guided video editing) — sharing a task-specific Refiner. The Mini (Dense) variants are available in bf16 and INT8, using a two-stage backbone + refiner architecture with LightVAE streaming decoding.
+Vidu-S3 ([GensPI/Vidu-S3](https://huggingface.co/GensPI/Vidu-S3)) is an open-source real-time video generation model from Shengshu Technology. It provides two tasks — Avatar (audio-driven portrait animation) and Editing (reference-image-guided video editing) — sharing a task-specific Refiner. The Mini (Dense) variants are available in bf16 and INT8; the Pro (MoE) weights are repackaged from the original tensor-parallel (TP4) sharded release into single-GPU-native bf16 and W4A8 weights ([DiffSynth-Studio/Vidu-S3-Repackage](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)) to support single-GPU offload inference. Both use a two-stage backbone + refiner architecture with LightVAE streaming decoding.
 
 ## Installation
 
@@ -78,6 +78,10 @@ write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-IA2V.mp4", fps=24, a
 |[GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-IA2V.py)|-|-|-|-|
 |[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-V2V.py)|-|-|-|-|
 |[GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-V2V.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-IA2V.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-IA2V-W4A8.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-IA2V.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-V2V.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-V2V-W4A8.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-V2V.py)|-|-|-|-|
 
 ## Model Inference
 
@@ -162,7 +166,9 @@ Editing has no audio branch; its output is silent video — mux the source audio
 ### Quantization and VRAM Notes
 
 * Mini INT8 and Refiner INT8 load through the custom `vidu_w8a8_int8` backend, with mixed group sizes (fc1=128, fc2=64).
-* Use cpu/disk offload when VRAM is insufficient; see the `model_inference_low_vram` scripts for a disk-offload configuration.
+* Pro (MoE) W4A8 ships single-GPU-native pre-quantized weights loaded through the `vidu_w4a8` method (4-bit sign-magnitude packing + G16 uint8 group scales + fp32 channel scales); Pro bf16 ships single-GPU-native full-precision weights without TP sharding.
+* Native-dtype tensors such as fp32 quantization scales are preserved end-to-end by `DtypeGuardMixin` and device-only transfer paths; see [VRAM Management](../API_Reference/core/vram.md).
+* Use cpu/disk offload when VRAM is insufficient; see the `model_inference_low_vram` scripts for a disk-offload configuration. Fast wrappers provide pin_memory and asynchronous weight prefetch acceleration.
 
 ### Example Dataset
 

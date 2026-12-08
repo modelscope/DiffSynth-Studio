@@ -576,7 +576,7 @@ class AutoWrappedQuantizedModule(torch.nn.Linear, AutoTorchModule, LoRAHotLoadMi
             self.state = 2
 
     @torch._dynamo.disable
-    def computation_module(self):
+    def computation(self):
         device = self.preparing_device if self.state == 2 else self.onload_device
         if device == self.computation_device:
             return self.module
@@ -588,7 +588,7 @@ class AutoWrappedQuantizedModule(torch.nn.Linear, AutoTorchModule, LoRAHotLoadMi
     def forward(self, x, *args, **kwargs):
         if self.state == 1 and (self.vram_limit is None or self.check_free_vram()):
             self.preparing()
-        module = self.computation_module()
+        module = self.computation()
         out = module(x, *args, **kwargs)
         if len(self.lora_A_weights) > 0:
             out = self.lora_forward(x, out)
@@ -618,7 +618,8 @@ def enable_vram_management_recursively(model: torch.nn.Module, module_map: dict,
     for name, module in model.named_children():
         layer_name = name if name_prefix == "" else name_prefix + "." + name
         if quantize is not None and quantize.is_quantized_linear(module):
-            module_ = AutoWrappedQuantizedModule(module, **vram_config, vram_limit=vram_limit, name=layer_name, disk_map=disk_map, quantize=quantize, **kwargs)
+            from .layer_fast import FastAutoWrappedQuantizedModule
+            module_ = FastAutoWrappedQuantizedModule(module, **vram_config, vram_limit=vram_limit, name=layer_name, disk_map=disk_map, quantize=quantize, **kwargs)
             setattr(model, name, module_)
             continue
         for source_module, target_module in module_map.items():

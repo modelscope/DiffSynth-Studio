@@ -43,11 +43,11 @@ pipe = ViduS3AvatarPipeline.from_pretrained(
 dataset_snapshot_download(
     dataset_id="DiffSynth-Studio/diffsynth_example_dataset",
     local_dir="data/diffsynth_example_dataset",
-    allow_file_pattern="vidu_s3/Vidu-S3-Mini-IA2V/*",
+    allow_file_pattern="vidu_s3/Vidu-S3-Mini-INT8-IA2V/*",
 )
-prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-IA2V/avatar_example_prompt.json")
-first_frame = Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-IA2V/avatar_example_image.png")
-audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-IA2V/avatar_example_audio.wav", resample=True, resample_rate=48000)
+prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-INT8-IA2V/avatar_example_prompt.json")
+first_frame = Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-INT8-IA2V/avatar_example_image.png")
+audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-INT8-IA2V/avatar_example_audio.wav", resample=True, resample_rate=48000)
 audio = convert_to_stereo(audio).unsqueeze(0)
 images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, height=688, width=384, audio=audio, duration=10, seed=42)
 mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]

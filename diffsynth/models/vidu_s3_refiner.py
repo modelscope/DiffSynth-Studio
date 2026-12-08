@@ -8,7 +8,8 @@ from torch.nn import functional as F
 from .vidu_s3_kernels import apply_rotary, refiner_affine, refiner_swiglu, video_rotary, temporal_rotary
 from .vidu_s3_dit import GatedMLP, TimestepEmbedding, sequence_counts, gather_sequence, sequence_to_heads, heads_to_sequence
 from ..core.attention import attention_forward
-from ..core.quant.backends.vidu import ViduInt8Linear
+from ..core.vram.dtype_guard import DtypeGuardMixin
+from .vidu_s3_quant import ViduInt8Linear
 
 
 class RMSNorm(nn.Module):
@@ -208,9 +209,7 @@ class SpatialUpsampler(nn.Module):
         return F.pixel_shuffle(self.conv(x), 2)
 
 
-# TODO: the upscaler is designed to run in fp32, but VRAM management casts its weights to bf16.
-# Add a resident-fp32 mode (exclude the upscaler from VRAM casting) to preserve fp32 numerics.
-class LatentUpscaler(nn.Module):
+class LatentUpscaler(DtypeGuardMixin, nn.Module):
     def __init__(self, in_channels: int, channels: int, blocks: int):
         super().__init__()
         self.initial_conv = nn.Conv3d(in_channels, channels, 3, padding=1)
@@ -220,7 +219,14 @@ class LatentUpscaler(nn.Module):
         self.post_upsample_res_blocks = nn.ModuleList(UpscaleBlock(channels) for _ in range(blocks))
         self.final_conv = nn.Conv3d(channels, in_channels, 3, padding=1)
 
+    @property
+    def dtype_guarded_tensor_names(self):
+        return tuple(name for name, _ in self.named_parameters()) + tuple(name for name, _ in self.named_buffers())
+
     def forward(self, x: Tensor) -> Tensor:
+        # Compute in fp32 (the weights' native dtype); restore the caller's dtype on exit.
+        dtype = x.dtype
+        x = x.to(torch.float32)
         batch, _, frames, _, _ = x.shape
         hidden = F.silu(self.initial_norm(self.initial_conv(x)))
         for block in self.res_blocks:
@@ -230,12 +236,12 @@ class LatentUpscaler(nn.Module):
         for block in self.post_upsample_res_blocks:
             hidden = block(hidden)
         skip = F.interpolate(x.transpose(1, 2).flatten(0, 1), size=hidden.shape[-2:], mode="bilinear", align_corners=False)
-        return self.final_conv(hidden) + skip.unflatten(0, (batch, frames)).transpose(1, 2)
+        out = self.final_conv(hidden) + skip.unflatten(0, (batch, frames)).transpose(1, 2)
+        return out.to(dtype)
 
 
 class ViduS3Refiner(nn.Module):
     _repeated_blocks = ["RefinerBlock"]
-    preserve_checkpoint_dtype = True
 
     KIND = "refiner"
     num_chunks = 0

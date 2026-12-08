@@ -2044,34 +2044,35 @@ vidu_s3_series = [
         "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
     },
     {
-        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-pro/backbone/bf16/model-*.safetensors")
-        "model_hash": "7a52cc28318a57a7607f61dbea362086",
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="avatar-pro/bf16/model-*.safetensors")
+        "model_hash": "55358f6b69e253d3f0e82e03daab23bb",
         "model_name": "vidu_s3_moe_dit",
         "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
-        "extra_kwargs": {"gemm_backend": "bf16"},
+        "load_checkpoint_dtype": True,
     },
     {
-        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-pro/backbone/quantized/model-*.safetensors")
-        "model_hash": "4dbc110af91c75962db556b41c01ec6b",
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="avatar-pro/quantized/model-*.safetensors")
+        "model_hash": "e66d5d697e828395c40026252a3b8c2c",
         "model_name": "vidu_s3_moe_dit",
         "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
-        "extra_kwargs": {"task": "avatar", "gemm_backend": "w4a8"},
-        "quant_config": {"method": "vidu_w4a8", "load_prequantized": True, "target_modules": []},
+        "extra_kwargs": {"task": "avatar"},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w4a8", "target_modules": ["x_qkv", "x_proj", "c_qkv", "c_proj", "a_qkv", "a_proj", "linear_fc1", "linear_fc2"]}]},
     },
     {
-        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-pro/backbone/bf16/model-*.safetensors")
-        "model_hash": "93ee05b046655d8887129c3228ee6db7",
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="editing-pro/bf16/model-*.safetensors")
+        "model_hash": "d49d25d734e267968a2ddda6dd8a539f",
         "model_name": "vidu_s3_moe_dit",
         "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
-        "extra_kwargs": {"task": "editing", "gemm_backend": "bf16", "reference_embeddings": 0, "dac_channels": 0, "speech_channels": 0, "rope_interpolate_factor": 1.0},
+        "extra_kwargs": {"task": "editing", "reference_embeddings": 0, "dac_channels": 0, "speech_channels": 0, "rope_interpolate_factor": 1.0},
+        "load_checkpoint_dtype": True,
     },
     {
-        # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-pro/backbone/quantized/model-*.safetensors")
-        "model_hash": "55c21ae427653036627ec897601a3a45",
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="editing-pro/quantized/model-*.safetensors")
+        "model_hash": "ef4245c42f9ae0f5509cfbe4c0cc80a8",
         "model_name": "vidu_s3_moe_dit",
         "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
-        "extra_kwargs": {"task": "editing", "gemm_backend": "w4a8", "reference_embeddings": 0, "dac_channels": 0, "speech_channels": 0, "rope_interpolate_factor": 1.0},
-        "quant_config": {"method": "vidu_w4a8", "load_prequantized": True, "target_modules": []},
+        "extra_kwargs": {"task": "editing", "reference_embeddings": 0, "dac_channels": 0, "speech_channels": 0, "rope_interpolate_factor": 1.0},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w4a8", "target_modules": ["x_qkv", "x_proj", "c_qkv", "c_proj", "a_qkv", "a_proj", "linear_fc1", "linear_fc2"]}]},
     },
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/avatar/quantized/model-*.safetensors")

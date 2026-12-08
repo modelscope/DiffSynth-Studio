@@ -12,7 +12,8 @@ import itertools
 
 import torch
 
-from .layers import AutoTorchModule, AutoWrappedLinear, AutoWrappedModule, AutoWrappedNonRecurseModule
+from .layers import AutoTorchModule, AutoWrappedLinear, AutoWrappedModule, AutoWrappedNonRecurseModule, AutoWrappedQuantizedModule
+from .dtype_guard import DtypeGuardMixin
 from .prefetch import PrefetchMixin
 
 
@@ -45,6 +46,10 @@ def _copy_pairs(pairs, device, copy_stream):
 def _fast_cast(module: torch.nn.Module, dtype, device, copy_stream=None, memo=None):
     """Cast a module to dtype/device, equivalent to copy.deepcopy(module).to(dtype, device).
 
+    Tensors named in the module's `dtype_guarded_tensor_names` keep their own dtype
+    (same contract as the model-side _apply guard), so the single-copy fast path
+    never downcasts guarded native-dtype tensors or packed quantized tensors.
+
     Avoids the redundant deep-copy of tensor data: each tensor is mapped to a device
     copy in memo, so deepcopy clones only the module structure and the data is copied
     once, straight from the (pinned) source.
@@ -64,11 +69,15 @@ def _fast_cast(module: torch.nn.Module, dtype, device, copy_stream=None, memo=No
         A replica of module with cloned structure and tensors on dtype/device.
     """
     memo = dict(memo) if memo else {}
+    guarded = getattr(module, "dtype_guarded_tensor_names", None)
+    protected = {id(t) for n, t in itertools.chain(module.named_parameters(), module.named_buffers())
+                 if n in guarded} if guarded else set()
     pairs = []
     for tensor in itertools.chain(module.parameters(), module.buffers()):
         if tensor is None or id(tensor) in memo:
             continue
-        dst = torch.empty_like(tensor, dtype=dtype, device=device)
+        target_dtype = tensor.dtype if id(tensor) in protected else dtype
+        dst = torch.empty_like(tensor, dtype=target_dtype, device=device)
         memo[id(tensor)] = torch.nn.Parameter(dst, requires_grad=tensor.requires_grad) if isinstance(tensor, torch.nn.Parameter) else dst
         pairs.append((dst, tensor))
     replica = copy.deepcopy(module, memo)
@@ -81,6 +90,9 @@ class FastAutoWrappedModule(PrefetchMixin, AutoWrappedModule):
         return _fast_cast(module, dtype, device, copy_stream)
 
     def load_from_disk(self, torch_dtype, device, copy_module=False, copy_stream=None):
+        if getattr(self.module, "dtype_guarded_tensor_names", None):
+            # guarded modules keep their checkpoint dtype; _load_pairs must not downcast
+            torch_dtype = None
         module = copy.deepcopy(self.module) if copy_module else self.module
         state_dict, pairs = _load_pairs(self, torch_dtype, device)
         module.load_state_dict(state_dict, assign=True)
@@ -114,5 +126,78 @@ class FastAutoWrappedNonRecurseModule(PrefetchMixin, AutoWrappedNonRecurseModule
         )
 
 
-class FastAutoWrappedLinear(AutoWrappedLinear):
-    pass
+class FastAutoWrappedLinear(PrefetchMixin, DtypeGuardMixin, AutoWrappedLinear):
+    """Tensor-level cast already single-copy; the mixin adds prefetch eligibility.
+
+    weight/bias named in the source Linear's `dtype_guarded_tensor_names` keep their
+    dtype across cast_to / disk load / module-level .to(), so non-quantized Linears
+    can hold native-dtype tensors as well.
+    """
+
+    def __init__(self, module, *args, **kwargs):
+        super().__init__(module, *args, **kwargs)
+        self._guarded_names = tuple(getattr(module, "dtype_guarded_tensor_names", ()))
+
+    @property
+    def dtype_guarded_tensor_names(self):
+        return self._guarded_names
+
+    def _cast_dtype(self, tensor, dtype):
+        name = "weight" if tensor is self.weight else "bias"
+        return tensor.dtype if name in self.dtype_guarded_tensor_names else dtype
+
+    def cast_to(self, weight, dtype, device, copy_stream=None):
+        dst = torch.empty_like(weight, dtype=self._cast_dtype(weight, dtype), device=device)
+        _copy_pairs([(dst, weight)], device, copy_stream)
+        return dst
+
+    def _prefetch_replica(self, device, copy_stream):
+        # Linear-style computation consumes (weight, bias), not a module.
+        if self.disk_offload and self.onload_device == "disk":
+            return self.load_from_disk(self.computation_dtype, device, assign=False, copy_stream=copy_stream)
+        weight = self.cast_to(self.weight, self.computation_dtype, device, copy_stream=copy_stream)
+        bias = None if self.bias is None else self.cast_to(self.bias, self.computation_dtype, device, copy_stream=copy_stream)
+        return weight, bias
+
+    @torch._dynamo.disable
+    def load_from_disk(self, torch_dtype, device, assign=True, copy_stream=None):
+        state_dict, pairs = {}, []
+        for name in ("weight", "bias"):
+            if getattr(self, name) is None:
+                continue
+            value = self.disk_map[f"{self.name}.{name}"]
+            dtype = value.dtype if name in self.dtype_guarded_tensor_names else torch_dtype
+            dst = torch.empty_like(value, dtype=dtype, device=device)
+            state_dict[name] = dst
+            pairs.append((dst, value))
+        if assign:
+            self.load_state_dict(state_dict, assign=True)
+        _copy_pairs(pairs, device, copy_stream)
+        return state_dict["weight"], state_dict.get("bias")
+
+
+class FastAutoWrappedQuantizedModule(PrefetchMixin, AutoWrappedQuantizedModule):
+    """Prefetch for framework-quantized Linears; dtype contract kept by device-only moves.
+
+    Prefetch chaining comes from PrefetchMixin.computation -> base computation().
+    """
+
+    def cast_to(self, module, dtype, device, copy_stream=None):
+        return _fast_cast(module, None, device, copy_stream)
+
+    @torch._dynamo.disable
+    def load_from_disk(self, torch_dtype, device, copy_module=False, copy_stream=None):
+        module = self.quantize.build_quantized_shell(self.module, self.computation_dtype, layer_name=self.name)
+        prefix = self.name + "."
+        subdict = {key: self.disk_map[key] for key in self._disk_required_keys()}
+        rebuilt = self.quantize.unflatten_state_dict(subdict, self.metadata or {})
+        state = {key[len(prefix):]: value for key, value in rebuilt.items()}
+        state_dict, pairs = {}, []
+        for key, value in state.items():
+            dst = torch.empty_like(value, device=device)
+            state_dict[key] = dst
+            pairs.append((dst, value))
+        module.load_state_dict(state_dict, assign=True)
+        module.to(device=device)
+        _copy_pairs(pairs, device, copy_stream)
+        return module

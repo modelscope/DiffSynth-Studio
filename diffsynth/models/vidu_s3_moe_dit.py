@@ -1,77 +1,16 @@
-"""Vidu-S3 Pro backbone (MoE DiT): per-step denoising primitives, single-GPU (TP merged at load)."""
+"""Vidu-S3 Pro backbone (MoE DiT): per-step denoising primitives, single-GPU native weights."""
 
 import math
-import re
-from collections.abc import Sequence
 from typing import NamedTuple, TypedDict
 
 import torch
-import torch.distributed as dist
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_rotary, ExpertRouting, dispatch, combine, grouped_bf16_linear, grouped_w4a8_linear
+from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_rotary, ExpertRouting, dispatch, combine, grouped_bf16_linear
 from ..core.attention import attention_forward
-from .vidu_s3_dit import AdaLN, TimestepEmbedding, CaptionEmbedding, sequence_counts, split_sequence, gather_sequence, heads_to_sequence
-from ..core.quant.backends.vidu import ViduW4A8Linear
-
-
-def reduce_scatter_sequence(value: Tensor, counts: Sequence[int], group: dist.ProcessGroup | None) -> Tensor:
-    if group is None or sum(counts) == 0:
-        return value
-    width = max(counts)
-    if min(counts) == width:
-        output = value.new_empty((width, *value.shape[1:]))
-        dist.reduce_scatter_tensor(output, value.contiguous(), group=group)
-        return output
-    padded = value.new_zeros((len(counts), width, *value.shape[1:]))
-    start = 0
-    for rank, count in enumerate(counts):
-        padded[rank, :count] = value[start:start + count]
-        start += count
-    output = value.new_empty((width, *value.shape[1:]))
-    dist.reduce_scatter_tensor(output, padded.flatten(0, 1).contiguous(), group=group)
-    return output[:counts[dist.get_rank(group)]]
-
-
-
-
-def gather_heads(value: Tensor, group: dist.ProcessGroup | None) -> Tensor:
-    """Gather head bands while retaining a replicated full token sequence."""
-    if group is None:
-        return value
-    size = dist.get_world_size(group)
-    if value.shape[0] == 0:
-        return value.new_empty((0, size * value.shape[1], *value.shape[2:]))
-    output = value.new_empty((size * value.shape[0], *value.shape[1:]))
-    dist.all_gather_into_tensor(output, value.contiguous(), group=group)
-    output = output.reshape(size, *value.shape).movedim(0, 1)
-    return output.flatten(1, 2).contiguous()
-
-
-class GroupedW4A8Linear(nn.Module):
-    """Complete expert matrices with a leading expert axis in the final state dict."""
-
-    def __init__(self, num_experts: int, in_features: int, out_features: int):
-        super().__init__()
-        if min(num_experts, in_features, out_features) <= 0:
-            raise ValueError("Grouped W4A8 dimensions must be positive")
-        self.in_features = in_features
-        padded = (in_features + 127) // 128 * 128
-        self.register_buffer("weight", torch.empty(num_experts, out_features, padded // 2, dtype=torch.uint8))
-        self.register_buffer("group_scale", torch.empty(num_experts, out_features, padded // 16, dtype=torch.uint8))
-        self.register_buffer("channel_scale", torch.empty(num_experts, out_features, dtype=torch.float32))
-        self.register_buffer("inv_smooth", torch.empty(num_experts, padded, dtype=torch.float32))
-        self.tp_axis = None
-        self.out_features = out_features
-
-    def forward(self, x: Tensor, routing, *, gather: bool = False) -> Tensor:
-        from .vidu_s3_kernels import grouped_w4a8_linear
-
-        if x.shape[-1] != self.in_features:
-            raise ValueError(f"Expected {self.in_features} input channels, got {x.shape[-1]}")
-        return grouped_w4a8_linear(x, self.weight, self.group_scale, self.channel_scale, self.inv_smooth,
-                                  routing, gather=gather)
+from ..core.vram.dtype_guard import DtypeGuardMixin
+from .vidu_s3_dit import AdaLN, TimestepEmbedding, CaptionEmbedding
 
 
 class AvatarPositions(NamedTuple):
@@ -145,33 +84,21 @@ class RMSNorm(nn.Module):
         return normalized if self.weight is None else normalized * self.weight.to(x.dtype)
 
 
-class Router(nn.Module):
-    def __init__(self, hidden: int, experts: int, top_k: int, tp_group=None):
+class Router(DtypeGuardMixin, nn.Module):
+    def __init__(self, hidden: int, experts: int, top_k: int):
         super().__init__()
-        self.tp_group = tp_group
-        size = dist.get_world_size(tp_group) if tp_group is not None else 1
-        self.proj = nn.Linear(hidden, hidden // size, bias=False, dtype=torch.bfloat16)
-        self.gate = nn.Linear(hidden // size, experts, bias=False, dtype=torch.bfloat16)
-        if tp_group is not None:
-            self.proj.tp_partition, self.gate.tp_partition = "column", "row"
-        self.register_buffer("expert_bias", torch.empty(experts, dtype=torch.float32))
+        self.proj = nn.Linear(hidden, hidden, bias=False, dtype=torch.bfloat16)
+        self.gate = nn.Linear(hidden, experts, bias=False, dtype=torch.bfloat16)
+        self.expert_bias = nn.Parameter(torch.empty(experts, dtype=torch.float32), requires_grad=False)
         self.top_k = top_k
 
+    @property
+    def dtype_guarded_tensor_names(self):
+        return ("expert_bias",)
+
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
-        if self.proj.weight.dim() == 3:
-            features = F.gelu(torch.cat([F.linear(x, self.proj.weight[r]) for r in range(4)], dim=-1))
-            k = features.shape[-1]
-            band = (k + 3) // 4
-            logits = None
-            for r in range(4):
-                start, stop = min(r * band, k), min((r + 1) * band, k)
-                partial = F.linear(features[..., start:stop].float(), self.gate.weight[r].float())
-                logits = partial if logits is None else logits + partial
-        else:
-            features = F.gelu(self.proj(x))
-            logits = F.linear(features.float(), self.gate.weight.float())
-        if self.tp_group is not None:
-            dist.all_reduce(logits, group=self.tp_group)
+        features = F.gelu(self.proj(x))
+        logits = F.linear(features.float(), self.gate.weight.float())
         scores = logits.sigmoid()
         indices = (scores + self.expert_bias).topk(self.top_k, dim=-1).indices
         weights = scores.gather(-1, indices)
@@ -179,94 +106,44 @@ class Router(nn.Module):
 
 
 class MoE(nn.Module):
-    def __init__(self, hidden: int, experts: int, expert_hidden: int, top_k: int, tp_group=None,
-                 *, gemm_backend: str):
+    def __init__(self, hidden: int, experts: int, expert_hidden: int, top_k: int):
         super().__init__()
-        self.tp_group = tp_group
-        self.router = Router(hidden, experts, top_k, tp_group)
-        if tp_group is not None:
-            size = dist.get_world_size(tp_group)
-            if gemm_backend == "bf16":
-                if expert_hidden % size:
-                    raise ValueError(f"BF16 FFN size {expert_hidden} must be divisible by TP size {size}")
-                expert_hidden //= size
-            else:
-                expert_hidden = (expert_hidden + size * 128 - 1) // (size * 128) * 128
-        self.experts = GroupedMLP(experts, hidden, expert_hidden, gemm_backend=gemm_backend)
-        if tp_group is not None:
-            self.experts.linear_fc1.tp_partition = "column"
-            self.experts.linear_fc2.tp_partition = "row"
+        self.router = Router(hidden, experts, top_k)
+        self.experts = GroupedMLP(experts, hidden, expert_hidden)
 
-    def forward(self, x: Tensor, counts: tuple[int, ...] | None = None) -> Tensor:
-        if counts is not None:
-            x = gather_sequence(x, counts, self.tp_group)
+    def forward(self, x: Tensor) -> Tensor:
         if len(x) == 0:
             return x
         weights, indices = self.router(x)
         routing = dispatch(indices, self.router.gate.out_features)
-        partial = combine(self.experts(x, routing), weights, routing)
-        if counts is not None:
-            return reduce_scatter_sequence(partial, counts, self.tp_group)
-        if self.tp_group is not None:
-            dist.all_reduce(partial, group=self.tp_group)
-        return partial
-
-    def editing_targets(self, x: Tensor, counts: tuple[int, ...]) -> Tensor:
-        # Preserve the router layout: each rank's target rows precede its zero-filled source slots.
-        ranks, local, hidden = len(counts), len(x), x.shape[1]
-        x = gather_sequence(x, counts, self.tp_group)
-        paired_counts = tuple(2 * count for count in counts)
-        equal_counts = min(counts) == max(counts)
-        if equal_counts:
-            paired = x.new_zeros((ranks, 2 * local, hidden))
-            targets = paired[:, :local]
-            targets.copy_(x.view(ranks, local, hidden))
-            paired = paired.flatten(0, 1)
-        else:
-            paired = x.new_zeros((sum(paired_counts), hidden))
-            target_slices = []
-            start = 0
-            for count in counts:
-                target_slices.append(slice(start, start + count))
-                start += 2 * count
-            for span, rows in zip(target_slices, x.split(counts), strict=True):
-                paired[span].copy_(rows)
-        weights, indices = self.router(paired)
-        if equal_counts:
-            weights = weights.view(ranks, 2 * local, -1)[:, :local].reshape(len(x), -1)
-            indices = indices.view(ranks, 2 * local, -1)[:, :local].reshape(len(x), -1)
-        else:
-            weights = torch.cat([weights[span] for span in target_slices])
-            indices = torch.cat([indices[span] for span in target_slices])
-        routing = dispatch(indices, self.router.gate.out_features)
-        partial = combine(self.experts(x, routing), weights, routing)
-        if equal_counts:
-            targets.copy_(partial.view(ranks, local, hidden))
-        else:
-            for span, rows in zip(target_slices, partial.split(counts), strict=True):
-                paired[span].copy_(rows)
-        return reduce_scatter_sequence(paired, paired_counts, self.tp_group)[:local]
+        return combine(self.experts(x, routing), weights, routing)
 
 
-class GroupedBF16Linear(nn.Module):
-    """Expert weights stored as [expert, input, output]."""
+class GroupedBF16Linear(nn.Linear):
+    """Expert weights stored as [expert, input, output].
+
+    nn.Linear subclass so the quant framework can match/replace it; forward is
+    overridden to the grouped routing signature.
+    """
 
     def __init__(self, experts: int, in_features: int, out_features: int):
-        super().__init__()
+        with torch.device("meta"):
+            super().__init__(in_features, out_features, bias=False, dtype=torch.bfloat16)
         if min(experts, in_features, out_features) <= 0:
             raise ValueError("Grouped BF16 dimensions must be positive")
-        self.weight = nn.Parameter(torch.empty(experts, in_features, out_features, dtype=torch.bfloat16))
+        del self.weight
+        self.num_experts = experts
+        self.weight = nn.Parameter(torch.empty(experts, in_features, out_features, dtype=torch.bfloat16, device="meta"))
 
     def forward(self, x: Tensor, routing: ExpertRouting, *, gather: bool = False) -> Tensor:
         return grouped_bf16_linear(x, self.weight, routing, gather=gather)
 
 
 class GroupedMLP(nn.Module):
-    def __init__(self, experts: int, hidden: int, ffn: int, *, gemm_backend: str):
+    def __init__(self, experts: int, hidden: int, ffn: int):
         super().__init__()
-        linear = GroupedBF16Linear if gemm_backend == "bf16" else GroupedW4A8Linear
-        self.linear_fc1 = linear(experts, hidden, ffn)
-        self.linear_fc2 = linear(experts, ffn, hidden)
+        self.linear_fc1 = GroupedBF16Linear(experts, hidden, ffn)
+        self.linear_fc2 = GroupedBF16Linear(experts, ffn, hidden)
 
     def forward(self, x: Tensor, routing: ExpertRouting) -> Tensor:
         hidden = self.linear_fc1(x, routing, gather=True)
@@ -274,64 +151,34 @@ class GroupedMLP(nn.Module):
 
 
 class MLP(nn.Module):
-    def __init__(self, hidden: int, ffn: int, tp_group=None, *, gemm_backend: str):
+    def __init__(self, hidden: int, ffn: int):
         super().__init__()
-        self.tp_group = tp_group
-        if tp_group is not None:
-            size = dist.get_world_size(tp_group)
-            if gemm_backend == "bf16":
-                if ffn % size:
-                    raise ValueError(f"BF16 FFN size {ffn} must be divisible by TP size {size}")
-                ffn //= size
-            else:
-                ffn = (ffn + size * 128 - 1) // (size * 128) * 128
-        linear = nn.Linear if gemm_backend == "bf16" else ViduW4A8Linear
-        self.linear_fc1 = linear(hidden, ffn, bias=False, dtype=torch.bfloat16)
-        self.linear_fc2 = linear(ffn, hidden, bias=False, dtype=torch.bfloat16)
-        if tp_group is not None:
-            self.linear_fc1.tp_partition, self.linear_fc2.tp_partition = "column", "row"
+        self.linear_fc1 = nn.Linear(hidden, ffn, bias=False, dtype=torch.bfloat16)
+        self.linear_fc2 = nn.Linear(ffn, hidden, bias=False, dtype=torch.bfloat16)
 
-    def forward(self, x: Tensor, counts: tuple[int, ...] | None = None) -> Tensor:
-        if counts is not None:
-            x = gather_sequence(x, counts, self.tp_group)
-        out = self.linear_fc2(F.gelu(self.linear_fc1(x)))
-        if self.tp_group is not None:
-            if counts is not None:
-                return reduce_scatter_sequence(out, counts, self.tp_group)
-            if len(out):
-                dist.all_reduce(out, group=self.tp_group)
-        return out
+    def forward(self, x: Tensor) -> Tensor:
+        return self.linear_fc2(F.gelu(self.linear_fc1(x)))
 
 
 class MoEAttention(nn.Module):
     def __init__(
         self, hidden: int, heads: int, reference_embeddings: int, *,
-        avatar: bool, last: bool, tp_group=None, gemm_backend: str,
+        avatar: bool, last: bool,
     ):
         super().__init__()
-        self.tp_group = tp_group
-        size = dist.get_world_size(tp_group) if tp_group is not None else 1
-        self.heads, self.head_dim = heads // size, hidden // heads
-        self.head_start = self.heads * (dist.get_rank(tp_group) if tp_group is not None else 0)
-        linear = nn.Linear if gemm_backend == "bf16" else ViduW4A8Linear
-        self.x_qkv = linear(hidden, 3 * hidden // size, bias=False, dtype=torch.bfloat16)
+        self.heads, self.head_dim = heads, hidden // heads
+        linear = nn.Linear
+        self.x_qkv = linear(hidden, 3 * hidden, bias=False, dtype=torch.bfloat16)
         self.x_proj = linear(hidden, hidden, bias=False, dtype=torch.bfloat16)
-        self.c_qkv = linear(hidden, 3 * hidden // size, bias=False, dtype=torch.bfloat16)
-        self.c_proj = None if last else linear(hidden // size if avatar else hidden, hidden, bias=False,
-                                               dtype=torch.bfloat16)
+        self.c_qkv = linear(hidden, 3 * hidden, bias=False, dtype=torch.bfloat16)
+        self.c_proj = None if last else linear(hidden, hidden, bias=False, dtype=torch.bfloat16)
         self.q_layernorm, self.k_layernorm = RMSNorm(self.head_dim), RMSNorm(self.head_dim)
         self.c_q_layernorm, self.c_k_layernorm = RMSNorm(self.head_dim), RMSNorm(self.head_dim)
         if avatar:
-            self.a_qkv = linear(hidden, 3 * hidden // size, bias=False, dtype=torch.bfloat16)
-            self.a_proj = linear(hidden // size, hidden, bias=False, dtype=torch.bfloat16)
+            self.a_qkv = linear(hidden, 3 * hidden, bias=False, dtype=torch.bfloat16)
+            self.a_proj = linear(hidden, hidden, bias=False, dtype=torch.bfloat16)
             self.a_q_layernorm, self.a_k_layernorm = RMSNorm(self.head_dim), RMSNorm(self.head_dim)
             self.r_embed = nn.Embedding(reference_embeddings, self.head_dim, dtype=torch.bfloat16)
-        if tp_group is not None:
-            self.x_qkv.tp_partition = self.c_qkv.tp_partition = "column"
-            if avatar:
-                self.a_qkv.tp_partition, self.a_proj.tp_partition = "column", "row"
-                if self.c_proj is not None:
-                    self.c_proj.tp_partition = "row"
 
     def avatar(
         self, video, audio, refs, caption, pos: AvatarPositions, history, *,
@@ -339,16 +186,7 @@ class MoEAttention(nn.Module):
         reference_kv: AvatarReferenceKV | None = None, reference_pending: list[AvatarReferenceKV] | None = None,
     ):
         shape = (self.heads, 3, self.head_dim)
-        video_counts = sequence_counts(pos.video.cos.shape[0], self.tp_group)
-        audio_counts = sequence_counts(pos.audio.cos.shape[0], self.tp_group)
-        video_dtype = video.dtype
-        video, video_scale = self.gather_video_qkv_input(video, video_counts)
-        audio = gather_sequence(audio, audio_counts, self.tp_group)
-        if caption_kv is None:
-            caption_counts = sequence_counts(pos.caption_tokens, self.tp_group)
-            caption = gather_sequence(caption, caption_counts, self.tp_group)
-        qkv = (self.x_qkv(video) if video_scale is None else
-               self.x_qkv.forward_prequantized(video, video_scale, dtype=video_dtype))
+        qkv = self.x_qkv(video)
         q, raw_k, v = (x.contiguous() for x in qkv.unflatten(-1, shape).unbind(-2))
         del qkv
         aq, raw_ak, av = (x.contiguous() for x in self.a_qkv(audio).unflatten(-1, shape).unbind(-2))
@@ -359,7 +197,7 @@ class MoEAttention(nn.Module):
                 caption_pending.append((ck, cv))
         else:
             ck, cv = caption_kv
-        identity = self.r_embed.weight[0].to(q.dtype)
+        identity = self.r_embed(torch.zeros(1, dtype=torch.long, device=q.device))[0].to(q.dtype)
         q = apply_rotary(self.q_layernorm(q), pos.video) + identity
         k = apply_rotary(self.k_layernorm(raw_k), pos.video) + identity
         aq = apply_rotary(self.a_q_layernorm(aq), pos.audio)
@@ -381,8 +219,6 @@ class MoEAttention(nn.Module):
             video_keys.append(rk)
             video_values.append(rv)
         elif pos.references is not None:
-            ref_counts = sequence_counts(sum(pos.reference_sizes), self.tp_group)
-            refs = gather_sequence(refs, ref_counts, self.tp_group)
             rq, rk, rv = (x.contiguous() for x in self.x_qkv(refs).unflatten(-1, shape).unbind(-2))
             identity = self.r_embed(pos.reference_ids).to(rk.dtype).unsqueeze(1)
             rk = apply_rotary(self.k_layernorm(rk), pos.references) + identity
@@ -395,31 +231,31 @@ class MoEAttention(nn.Module):
                 # Keep each image's Q quantization boundary, as in RIST2V.
                 outputs = [attention_forward(query[None], rk[None], rv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
                            for query in rq.split(pos.reference_sizes)]
-                ref_out = self.x_proj(heads_to_sequence(torch.cat(outputs), ref_counts, self.tp_group).flatten(1))
+                ref_out = self.x_proj(torch.cat(outputs).flatten(1))
         video_keys.extend((k, ak, ck))
         video_values.extend((v, av, cv))
         audio_keys.extend((ak, ck))
         audio_values.extend((av, cv))
         out = attention_forward(q[None], torch.cat(video_keys)[None], torch.cat(video_values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
-        video_out = self.x_proj(heads_to_sequence(out[0], video_counts, self.tp_group).flatten(1))
+        video_out = self.x_proj(out[0].flatten(1))
         out = attention_forward(aq[None], torch.cat(audio_keys)[None], torch.cat(audio_values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
-        audio_out = reduce_scatter_sequence(self.a_proj(out[0].flatten(1)), audio_counts, self.tp_group)
+        audio_out = self.a_proj(out[0].flatten(1))
         caption_out = None
         if self.c_proj is not None and caption_kv is None:
             out = attention_forward(cq[None], ck[None], cv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
-            caption_out = reduce_scatter_sequence(self.c_proj(out[0].flatten(1)), caption_counts, self.tp_group)
+            caption_out = self.c_proj(out[0].flatten(1))
         return video_out, audio_out, ref_out, caption_out, (raw_k, v, raw_ak, av)
 
     def prefill_editing(self, refs, caption, reference_ropes, reference_segment):
         shape = (self.heads, 3, self.head_dim)
-        cqkv = gather_heads(self.c_qkv(caption).unflatten(-1, shape), self.tp_group)
+        cqkv = self.c_qkv(caption).unflatten(-1, shape)
         cq, ck, cv = (x.contiguous() for x in cqkv.unbind(-2))
         cq, ck = self.c_q_layernorm(cq), self.c_k_layernorm(ck)
         ref_queries, ref_keys, ref_values = [], [], []
         offset = 0
         for rope in reference_ropes:
             size = rope.cos.shape[0]
-            rqkv = gather_heads(self.x_qkv(refs[offset:offset + size]).unflatten(-1, shape), self.tp_group)
+            rqkv = self.x_qkv(refs[offset:offset + size]).unflatten(-1, shape)
             rq, rk, rv = (x.contiguous() for x in rqkv.unbind(-2))
             rq = apply_rotary(self.q_layernorm(rq), rope, fused=True)
             rk = apply_rotary(self.k_layernorm(rk), rope, fused=True)
@@ -438,20 +274,9 @@ class MoEAttention(nn.Module):
             caption_out = self.c_proj(out[0].flatten(1))
         rk = torch.cat(ref_keys) if ref_keys else ck[:0]
         rv = torch.cat(ref_values) if ref_values else cv[:0]
-        band = slice(self.head_start, self.head_start + self.heads)
         return ref_out, caption_out, EditingConditions(
-            rk[:, band].contiguous(), rv[:, band].contiguous(),
-            ck[:, band].contiguous(), cv[:, band].contiguous(),
+            rk.contiguous(), rv.contiguous(), ck.contiguous(), cv.contiguous(),
         )
-
-    def gather_video_qkv_input(self, x: Tensor, counts: tuple[int, ...]) -> tuple[Tensor, Tensor | None]:
-        if self.tp_group is None or isinstance(self.x_qkv, nn.Linear):
-            return gather_sequence(x, counts, self.tp_group), None
-
-        from ..triton_ops.qkv_gather import gather_quantized_rows
-
-        # Column-TP x_qkv shares inv_smooth across ranks.
-        return gather_quantized_rows(x, self.x_qkv.inv_smooth, counts, self.tp_group)
 
     def editing(
         self, video, source, conditions: EditingConditions | None, pos: EditingPositions,
@@ -459,22 +284,14 @@ class MoEAttention(nn.Module):
         stage: EditingAttentionStage | None = None,
     ):
         shape = (self.heads, 3, self.head_dim)
-        counts = sequence_counts(pos.video.cos.shape[0], self.tp_group)
-        video_dtype = video.dtype
-        video, video_scale = self.gather_video_qkv_input(video, counts)
-        if source is not None:
-            source_dtype = source.dtype
-            source, source_scale = self.gather_video_qkv_input(source, counts)
-        qkv = (self.x_qkv(video) if video_scale is None else
-               self.x_qkv.forward_prequantized(video, video_scale, dtype=video_dtype))
+        qkv = self.x_qkv(video)
         q, k, v = (x.contiguous() for x in qkv.unflatten(-1, shape).unbind(-2))
         del qkv
         normalized_k = self.k_layernorm(k)
         q = apply_rotary(self.q_layernorm(q), pos.video, fused=True)
         k = apply_rotary(normalized_k, pos.video, fused=True)
         if source is not None:
-            qkv = (self.x_qkv(source) if source_scale is None else
-                   self.x_qkv.forward_prequantized(source, source_scale, dtype=source_dtype))
+            qkv = self.x_qkv(source)
             sq, sk, sv = (x.contiguous() for x in qkv.unflatten(-1, shape).unbind(-2))
             del qkv
             sq = apply_rotary(self.q_layernorm(sq), pos.video, fused=True)
@@ -500,11 +317,11 @@ class MoEAttention(nn.Module):
                 workspace["kv"] = kv
         out = attention_forward(q[None], kv[0][None], kv[1][None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
         del kv
-        video_out = self.x_proj(heads_to_sequence(out[0], counts, self.tp_group).flatten(1))
+        video_out = self.x_proj(out[0].flatten(1))
         source_out = None
         if source is not None and self.c_proj is not None:
             out = attention_forward(sq[None], sk[None], sv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
-            source_out = self.x_proj(heads_to_sequence(out[0], counts, self.tp_group).flatten(1))
+            source_out = self.x_proj(out[0].flatten(1))
         return video_out, source_out, (k if cache_sink else normalized_k, v)
 
 
@@ -512,25 +329,23 @@ class MoEBlock(nn.Module):
     def __init__(
         self, hidden: int, heads: int, *, ffn: int, condition_ffn: int, num_experts: int,
         expert_hidden_size: int, top_k: int, reference_embeddings: int,
-        avatar: bool, first: bool, last: bool, tp_group=None, gemm_backend: str = "w4a8",
+        avatar: bool, first: bool, last: bool,
     ):
         super().__init__()
         self.last = last
-        self.tp_group = tp_group
         self.x_adamod, self.c_adamod = AdaLN(hidden, dtype=torch.bfloat16), AdaLN(hidden, dtype=torch.bfloat16)
         self.norm = RMSNorm(hidden, affine=False)
         self.self_attention = MoEAttention(
-            hidden, heads, reference_embeddings, avatar=avatar, last=last, tp_group=tp_group,
-            gemm_backend=gemm_backend,
+            hidden, heads, reference_embeddings, avatar=avatar, last=last,
         )
         if first:
-            self.x_mlp = MLP(hidden, ffn, tp_group if avatar else None, gemm_backend=gemm_backend)
+            self.x_mlp = MLP(hidden, ffn)
         else:
-            self.x_mlp = MoE(hidden, num_experts, expert_hidden_size, top_k, tp_group, gemm_backend=gemm_backend)
-        self.c_mlp = None if last else MLP(hidden, condition_ffn, tp_group, gemm_backend=gemm_backend)
+            self.x_mlp = MoE(hidden, num_experts, expert_hidden_size, top_k)
+        self.c_mlp = None if last else MLP(hidden, condition_ffn)
         self.a_adamod = AdaLN(hidden, dtype=torch.bfloat16) if avatar else None
         if avatar:
-            self.a_mlp = MLP(hidden, condition_ffn, tp_group, gemm_backend=gemm_backend)
+            self.a_mlp = MLP(hidden, condition_ffn)
 
     def precompute_adaln(self, times: tuple[Tensor, ...]) -> None:
         # Each GEMM keeps its single-timestep row shape; tables are runtime activations.
@@ -540,7 +355,8 @@ class MoEBlock(nn.Module):
         self.register_buffer("c_modulation", torch.cat(self.c_adamod(times[0]), dim=0), persistent=False)
         if self.a_adamod is not None:
             self.register_buffer("a_modulation", torch.cat(self.a_adamod(times[0]), dim=0), persistent=False)
-        
+        self.x_adamod = self.c_adamod = self.a_adamod = None
+
     def avatar(
         self, video, audio, refs, caption, step: int, pos, history, *,
         caption_kv: AvatarCaptionKV | None = None, caption_pending: list[AvatarCaptionKV] | None = None,
@@ -561,18 +377,14 @@ class MoEBlock(nn.Module):
         )
         if rx is not None:
             refs = refs + self.norm(rx) * rg
-            counts = sequence_counts(sum(pos.reference_sizes), self.tp_group)
-            refs = refs + self.norm(self.x_mlp(self.norm(refs) * rms, counts)) * rmg
+            refs = refs + self.norm(self.x_mlp(self.norm(refs) * rms)) * rmg
         video = video + self.norm(vx) * xg
-        counts = sequence_counts(pos.video.cos.shape[0], self.tp_group)
-        video = video + self.norm(self.x_mlp(self.norm(video) * xms, counts)) * xmg
+        video = video + self.norm(self.x_mlp(self.norm(video) * xms)) * xmg
         audio = audio + self.norm(ax) * ag
-        counts = sequence_counts(pos.audio.cos.shape[0], self.tp_group)
-        audio = audio + self.norm(self.a_mlp(self.norm(audio) * ams, counts)) * amg
+        audio = audio + self.norm(self.a_mlp(self.norm(audio) * ams)) * amg
         if not self.last and caption_kv is None:
             caption = caption + self.norm(cx) * cg
-            counts = sequence_counts(pos.caption_tokens, self.tp_group)
-            caption = caption + self.norm(self.c_mlp(self.norm(caption) * cms, counts)) * cmg
+            caption = caption + self.norm(self.c_mlp(self.norm(caption) * cms)) * cmg
         return video, audio, refs, caption, current
 
     def prefill_editing(self, refs, caption, reference_ropes, reference_segment):
@@ -583,7 +395,6 @@ class MoEBlock(nn.Module):
         )
         if rx is not None:
             refs = refs + self.norm(rx) * sg
-            # Editing reference attention keeps every reference row on each TP rank.
             refs = refs + self.norm(self.x_mlp(self.norm(refs) * sms)) * smg
         if not self.last:
             caption = caption + self.norm(cx) * cg
@@ -602,19 +413,17 @@ class MoEBlock(nn.Module):
             conditions, pos, history, cache_sink,
             workspace=workspace, stage=stage,
         )
-        counts = sequence_counts(pos.video.cos.shape[0], self.tp_group)
         video = video + self.norm(vx) * xg
         if self.last:
-            video = video + self.norm(self.x_mlp(self.norm(video) * xms, counts)) * xmg
+            video = video + self.norm(self.x_mlp(self.norm(video) * xms)) * xmg
         elif source is None:
             x_in = self.norm(video) * xms
-            x_out = self.x_mlp.editing_targets(x_in, counts) if isinstance(self.x_mlp, MoE) else self.x_mlp(x_in)
+            x_out = self.x_mlp(x_in)
             video = video + self.norm(x_out) * xmg
         else:
             source = source + self.norm(sx) * sg
             x_in, s_in = self.norm(video) * xms, self.norm(source) * sms
-            paired_counts = tuple(2 * count for count in counts)
-            x_out, s_out = self.x_mlp(torch.cat((x_in, s_in)), paired_counts).split((len(video), len(source)))
+            x_out, s_out = self.x_mlp(torch.cat((x_in, s_in))).split((len(video), len(source)))
             video = video + self.norm(x_out) * xmg
             source = source + self.norm(s_out) * smg
         return video, source, current
@@ -631,6 +440,7 @@ class FinalLayer(nn.Module):
         self.register_buffer("scale", torch.cat([
             1 + self.adaln_modulation(time) for time in times
         ]), persistent=False)
+        self.adaln_modulation = None
 
     def forward(self, x: Tensor, step: int) -> Tensor:
         return self.linear(self.norm(x) * self.scale[step])
@@ -640,43 +450,6 @@ class EditingWindow(NamedTuple):
     positions: EditingPositions
     history: tuple[EditingHistory, ...]
     layers: tuple[EditingAttentionWorkspace, ...]
-
-
-def _tp_partition(name, task):
-    if name.endswith("router.proj.weight"):
-        return -2, 1
-    if name.endswith("router.gate.weight"):
-        return -1, 1
-    if ".self_attention." in name:
-        if name.endswith("_qkv.weight"):
-            return -2, 1
-        if task == "avatar" and name.endswith(("a_proj.weight", "c_proj.weight")):
-            return -1, 1
-        return None, 1
-    if task == "editing" and name.startswith("vidu_blocks.0.x_mlp."):
-        return None, 1
-    if name.endswith("linear_fc1.weight"):
-        return -2, 128
-    if name.endswith("linear_fc2.weight"):
-        return -1, 128
-    return None, 1
-
-
-def _unpack_w4(packed):
-    n, half = packed.shape
-    kp = half * 2
-    blocks = packed.reshape(n, kp // 128, 64)
-    out = torch.empty(n, kp, dtype=torch.uint8, device=packed.device)
-    view = out.reshape(n, kp // 128, 2, 64)
-    view[:, :, 0] = blocks & 15
-    view[:, :, 1] = (blocks >> 4) & 15
-    return out
-
-
-def _repack_w4(codes):
-    n, kp = codes.shape
-    blocks = codes.reshape(n, kp // 128, 2, 64)
-    return (blocks[:, :, 0] | (blocks[:, :, 1] << 4)).reshape(n, kp // 2).contiguous()
 
 
 class ViduS3MoEDiT(nn.Module):
@@ -703,7 +476,6 @@ class ViduS3MoEDiT(nn.Module):
         reference_embeddings=8,
         rope_interpolate_factor=8.333333333333334,
         task="avatar",
-        gemm_backend="w4a8",
         timesteps=None,
         sink_frame_num=None,
         kv_cache_max_frames=None,
@@ -712,11 +484,8 @@ class ViduS3MoEDiT(nn.Module):
         super().__init__()
         if task not in ("avatar", "editing"):
             raise ValueError(f"Unknown task: {task!r}")
-        if gemm_backend not in ("w4a8", "bf16"):
-            raise ValueError(f"Pro gemm_backend must be 'w4a8' or 'bf16', got {gemm_backend!r}")
         avatar = task == "avatar"
-        self.task, self.gemm_backend, self.dtype = task, gemm_backend, dtype
-        self.tp_group = None
+        self.task, self.dtype = task, dtype
         self.num_heads = num_attention_heads
         if num_attention_heads <= 0 or hidden_size <= 0 or hidden_size % (16 * num_attention_heads) or num_layers <= 0:
             raise ValueError("The network needs positive depth and a head dimension divisible by 16")
@@ -750,24 +519,12 @@ class ViduS3MoEDiT(nn.Module):
                 ffn=ffn_hidden_size, condition_ffn=condition_ffn_hidden_size,
                 num_experts=num_experts, expert_hidden_size=expert_hidden_size,
                 top_k=top_k, reference_embeddings=reference_embeddings if avatar else 0,
-                avatar=avatar, first=i == 0, last=i == num_layers - 1, tp_group=None,
-                gemm_backend=gemm_backend,
+                avatar=avatar, first=i == 0, last=i == num_layers - 1,
             ) for i in range(num_layers)
         )
         self.final_layer = FinalLayer(hidden_size, video_channels)
-        if gemm_backend == "w4a8":
-            for name, mod in self.named_modules():
-                if isinstance(mod, (ViduW4A8Linear, GroupedW4A8Linear)):
-                    mod.tp_axis = _tp_partition(name + ".weight", task)[0]
         self._adaln_precomputed = False
         self.reset()
-
-    @property
-    def device(self):
-        # RoPE/triton kernels require CUDA; with offload the weights live on CPU until onload
-        if torch.cuda.is_available():
-            return torch.device("cuda", torch.cuda.current_device())
-        return self.patch_embed[0].weight.device
 
     def ensure_precomputed(self, device):
         if self._adaln_precomputed:
@@ -778,93 +535,8 @@ class ViduS3MoEDiT(nn.Module):
         for block in self.vidu_blocks:
             block.precompute_adaln(embeddings)
         self.final_layer.precompute_adaln(embeddings)
+        self.timestep_embed = None
         self._adaln_precomputed = True
-
-    def build_disk_map(self, path, device, state_dict_converter=None, pin_memory=False):
-        from ..core.vram.disk_map import DiskMap
-        if self.gemm_backend == "w4a8":
-            return DiskMap(path, device, state_dict_converter=state_dict_converter, pin_memory=pin_memory)
-        return TPMergeDiskMap(path, device, self, state_dict_converter=state_dict_converter, pin_memory=pin_memory)
-
-    def load_state_dict(self, state_dict, strict=True, assign=False):
-        if self.gemm_backend == "w4a8":
-            # W4A8 scales are calibrated per TP band: keep sharded storage, resize buffers to match
-            sd = dict(state_dict)
-            own = self.state_dict()
-            for name, value in sd.items():
-                if name in own and own[name].shape != value.shape:
-                    mod_path, _, attr = name.rpartition(".")
-                    mod = self.get_submodule(mod_path) if mod_path else self
-                    if attr in mod._buffers:
-                        mod._buffers[attr] = torch.empty(value.shape, dtype=value.dtype)
-                    elif attr in mod._parameters:
-                        mod._parameters[attr] = nn.Parameter(torch.empty(value.shape, dtype=value.dtype), requires_grad=False)
-            return super().load_state_dict(sd, strict=strict, assign=assign)
-        expected = self.state_dict()
-        merged = {}
-        for name in list(state_dict):
-            value = state_dict.pop(name) if isinstance(state_dict, dict) else state_dict[name]
-            target = expected.get(name)
-            if target is not None and value.dim() == target.dim() + 1 and value.shape[0] == 4:
-                merged[name] = self._merge_tp4(name, value, target.shape)
-            else:
-                merged[name] = value
-            del value
-        return super().load_state_dict(merged, strict=strict, assign=assign)
-
-    def _merge_tp4(self, name, value, target_shape):
-        field = "weight"
-        base = name
-        for suffix in (".group_scale", ".channel_scale", ".inv_smooth"):
-            if name.endswith(suffix):
-                field = suffix[1:]
-                base = name[:-len(suffix)] + ".weight"
-                break
-        axis, align = _tp_partition(base, self.task)
-        if axis is None:
-            return value[0] if value.dim() == len(target_shape) + 1 else value
-        quantized = self.gemm_backend == "w4a8" and bool(
-            re.fullmatch(r"vidu_blocks\.\d+\.[xac]_mlp\.linear_fc[12]\.weight", base)
-            or re.fullmatch(r"vidu_blocks\.\d+\.self_attention\.[xac]_(?:qkv|proj)\.weight", base)
-            or re.fullmatch(r"vidu_blocks\.\d+\.x_mlp\.experts\.linear_fc[12]\.weight", base))
-        is_expert_bf16 = self.gemm_backend == "bf16" and ".x_mlp.experts." in base
-        # split-axis position and original width per field tensor
-        if field == "channel_scale":
-            dim, width = (-1, target_shape[-1]) if axis == -2 else (None, None)
-        elif field == "inv_smooth":
-            dim, width = (-1, self.get_submodule(base[:-7]).in_features) if axis == -1 else (None, None)
-        elif is_expert_bf16:
-            dim = -1 if base.endswith("linear_fc1.weight") else -2
-            width = target_shape[dim]
-        elif quantized and field in ("weight", "group_scale") and axis == -1:
-            dim, width = -1, self.get_submodule(base[:-7]).in_features
-        else:
-            dim = -2 if axis == -2 else -1
-            width = target_shape[dim]
-        if dim is None:
-            return value[0]
-        band = math.ceil(width / (4 * align)) * align
-        def real_rows(rank):
-            if self.gemm_backend == "bf16":
-                return width // 4 + (1 if rank < width % 4 else 0)
-            return min((rank + 1) * band, width) - min(rank * band, width)
-        if quantized and field == "weight" and axis == -1:
-            parts = []
-            for rank in range(4):
-                real = real_rows(rank)
-                codes = _unpack_w4(value[rank].reshape(-1, value.shape[-1]))
-                parts.append(codes[:, :real].reshape(*value.shape[1:-1], real))
-            kp_total = target_shape[-1] * 2
-            codes = torch.cat(parts, dim=-1).narrow(-1, 0, kp_total)
-            return _repack_w4(codes.reshape(-1, kp_total)).reshape(target_shape)
-        parts = []
-        for rank in range(4):
-            real = real_rows(rank)
-            if quantized and field == "group_scale" and axis == -1:
-                real //= 16
-            parts.append(value[rank].narrow(dim, 0, real))
-        merged = torch.cat(parts, dim=dim)
-        return merged.narrow(dim, 0, target_shape[dim])
 
     def reset(self):
         self.history = tuple(() for _ in self.vidu_blocks)
@@ -875,8 +547,6 @@ class ViduS3MoEDiT(nn.Module):
         self.avatar_reference_cache = []
         self.references = ()
         self.static_conditions = ()
-
-    @torch.no_grad()
 
     def forward(self, video, prompt, timestep, *, audio=None, source=None, references=(), commit=False):
         return self.forward_with_context(video, prompt, timestep, audio=audio, source=source, references=references, commit=commit)
@@ -907,36 +577,37 @@ class ViduS3MoEDiT(nn.Module):
     def forward_step(self, video, prompt, step, *, audio, source, references, save_kv,
                      editing_window=None, caption_kv=None, caption_pending=None,
                      reference_kv=None, reference_pending=None):
+        device = video.device
         frames, height, width = video.shape[2:]
         head_dim = self.patch_embed[0].out_features // self.num_heads
         reference_grids = tuple(tuple(ref.shape[2:]) for ref in references) if reference_kv is None else ()
-        with torch.autocast(self.device.type, enabled=False):
-            tokens = video[0].permute(1, 2, 3, 0).flatten(0, 2).to(self.device, self.dtype)
-            x = self.patch_embed(split_sequence(tokens, self.tp_group))
+        with torch.autocast(device.type, enabled=False):
+            tokens = video[0].permute(1, 2, 3, 0).flatten(0, 2).to(device, self.dtype)
+            x = self.patch_embed(tokens)
             pending = []
             if self.task == "avatar":
                 refs = x[:0]
                 if reference_grids:
                     ref_tokens = torch.cat([ref[0].permute(1, 2, 3, 0).flatten(0, 2) for ref in references])
-                    refs = self.patch_embed(split_sequence(ref_tokens.to(self.device, self.dtype), self.tp_group))
-                caption = (self.c_embed(split_sequence(prompt.to(self.device, self.dtype), self.tp_group))
+                    refs = self.patch_embed(ref_tokens.to(device, self.dtype))
+                caption = (self.c_embed(prompt.to(device, self.dtype))
                            if caption_kv is None else None)
                 cached = self.history[0]
                 cached_frames = [len(key) // (height * width) for key, _, _, _ in cached]
                 past_frames = sum(cached_frames)
                 past_audio = sum(len(key) for _, _, key, _ in cached)
                 audio_length = audio.shape[-1]
-                audio = self.a_embed(split_sequence(audio[0].T.to(self.device, self.dtype), self.tp_group))
+                audio = self.a_embed(audio[0].T.to(device, self.dtype))
                 pos = AvatarPositions(
-                    video_rotary(((frames, height, width),), past_frames, head_dim, self.device, mode="exp"),
-                    temporal_rotary(past_audio, audio_length, head_dim // 4, self.device,
+                    video_rotary(((frames, height, width),), past_frames, head_dim, device, mode="exp"),
+                    temporal_rotary(past_audio, audio_length, head_dim // 4, device,
                                     mode="exp", interpolation=self.rope_interpolate_factor),
-                    video_rotary(((past_frames, height, width),), 0, head_dim, self.device, mode="exp"),
-                    temporal_rotary(0, past_audio, head_dim // 4, self.device,
+                    video_rotary(((past_frames, height, width),), 0, head_dim, device, mode="exp"),
+                    temporal_rotary(0, past_audio, head_dim // 4, device,
                                     mode="exp", interpolation=self.rope_interpolate_factor),
-                    video_rotary(reference_grids, 0, head_dim, self.device, mode="exp", pinned=True) if reference_grids else None,
+                    video_rotary(reference_grids, 0, head_dim, device, mode="exp", pinned=True) if reference_grids else None,
                     torch.tensor([i for i, shape in enumerate(reference_grids, 1) for _ in range(math.prod(shape))],
-                                 device=self.device, dtype=torch.long),
+                                 device=device, dtype=torch.long),
                     tuple(math.prod(shape) for shape in reference_grids),
                     len(prompt),
                 )
@@ -963,23 +634,23 @@ class ViduS3MoEDiT(nn.Module):
                     refs = x[:0]
                     if references:
                         ref_tokens = torch.cat([ref[0].permute(1, 2, 3, 0).flatten(0, 2) for ref in references])
-                        refs = self.patch_embed(ref_tokens.to(self.device, self.dtype))
-                    caption = self.c_embed(prompt.to(self.device, self.dtype))
+                        refs = self.patch_embed(ref_tokens.to(device, self.dtype))
+                    caption = self.c_embed(prompt.to(device, self.dtype))
                     reference_ropes = tuple(
-                        video_rotary((shape,), 0, head_dim, self.device, mode="pow") for shape in reference_grids
+                        video_rotary((shape,), 0, head_dim, device, mode="pow") for shape in reference_grids
                     )
-                    reference_segment = temporal_rotary(2, 1, head_dim, self.device, mode="pow", dtype=self.dtype)
+                    reference_segment = temporal_rotary(2, 1, head_dim, device, mode="pow", dtype=self.dtype)
                     conditions = []
                     for block in self.vidu_blocks:
                         refs, caption, condition = block.prefill_editing(refs, caption, reference_ropes, reference_segment)
                         conditions.append(condition)
                     self.static_conditions = tuple(conditions)
                 if source is not None:
-                    tokens = source[0].permute(1, 2, 3, 0).flatten(0, 2).to(self.device, self.dtype)
-                    source = self.patch_embed(split_sequence(tokens, self.tp_group))
+                    tokens = source[0].permute(1, 2, 3, 0).flatten(0, 2).to(device, self.dtype)
+                    source = self.patch_embed(tokens)
                 if editing_window is None:
                     histories = self.history
-                    pos = self.editing_positions(frames, height, width, len(histories[0]))
+                    pos = self.editing_positions(frames, height, width, len(histories[0]), device)
                 else:
                     histories, pos = editing_window.history, editing_window.positions
                 cache_sink = self.chunk_index < self.sink_frames
@@ -993,12 +664,7 @@ class ViduS3MoEDiT(nn.Module):
                         if workspace is not None:
                             workspace.clear()
                         pending.append(current)
-            counts = sequence_counts(frames * height * width, self.tp_group)
-            if self.task == "editing":
-                x = gather_sequence(x, counts, self.tp_group)
             result = self.final_layer(x, step)
-            if self.task == "avatar":
-                result = gather_sequence(result, counts, self.tp_group)
         velocity = result.float().reshape(frames, height, width, -1).permute(3, 0, 1, 2).unsqueeze(0).contiguous()
         return velocity, tuple(pending)
 
@@ -1012,13 +678,15 @@ class ViduS3MoEDiT(nn.Module):
         self.history = tuple(pending)
         self.chunk_index += 1
 
-    def editing_positions(self, frames, height, width, past_frames):
+    def editing_positions(self, frames, height, width, past_frames, device=None):
+        if device is None:
+            device = self.prompt.device
         head_dim = self.patch_embed[0].out_features // self.num_heads
         return EditingPositions(
-            video_rotary(((frames, height, width),), past_frames, head_dim, self.device, mode="pow"),
+            video_rotary(((frames, height, width),), past_frames, head_dim, device, mode="pow"),
             video_rotary(((max(0, past_frames - self.sink_frames), height, width),), self.sink_frames,
-                         head_dim, self.device, mode="pow"),
-            temporal_rotary(1, 1, head_dim, self.device, mode="pow", dtype=self.dtype),
+                         head_dim, device, mode="pow"),
+            temporal_rotary(1, 1, head_dim, device, mode="pow", dtype=self.dtype),
             self.sink_frames,
         )
 
@@ -1036,7 +704,7 @@ class ViduS3MoEDiT(nn.Module):
             prompt = prompt[mask.to(device=prompt.device, dtype=torch.bool)]
         if not len(prompt):
             raise ValueError("prompt must contain unmasked embeddings")
-        return prompt.detach()
+        return prompt.detach().to(self.dtype, copy=True)
 
     def prepare_references(self, refs, limit):
         minimum = 1 if self.task == "editing" else 0
@@ -1046,7 +714,7 @@ class ViduS3MoEDiT(nn.Module):
         for ref in refs:
             if ref.ndim != 5 or ref.shape[:3] != (1, channels, 1) or min(ref.shape[-2:]) < 1:
                 raise ValueError(f"Reference must have shape [1,{channels},1,h,w]")
-        return tuple(ref.detach().to(self.device, torch.float32, copy=self.task == "editing") for ref in refs)
+        return tuple(ref.detach().to(torch.float32, copy=self.task == "editing") for ref in refs)
 
     def prepare_audio(self, audio_ref, speech_cond, prefill):
         features = []
@@ -1063,25 +731,4 @@ class ViduS3MoEDiT(nn.Module):
             start = 0 if prefill else 8 + 25 * (self.chunk_index - 1)
             if tokens < 8 or (tokens - 8) % 25 or tokens < start + count:
                 raise ValueError(f"Avatar requires {count} audio tokens or a full 8+25N buffer covering this chunk")
-        return torch.cat([value[..., start:start + count].to(self.device, torch.float32) for value in features], dim=1)
-
-
-class TPMergeDiskMap:
-    def __init__(self, path, device, model, state_dict_converter=None, pin_memory=False):
-        from ..core.vram.disk_map import DiskMap
-        self._map = DiskMap(path, device, state_dict_converter=state_dict_converter, pin_memory=pin_memory)
-        self._model = model
-        self._shapes = {k: tuple(v.shape) for k, v in model.state_dict().items()}
-
-    def __getitem__(self, name):
-        value = self._map[name]
-        target = self._shapes.get(name)
-        if target is not None and value.dim() == len(target) + 1 and value.shape[0] == 4:
-            return self._model._merge_tp4(name, value, target)
-        return value
-
-    def __iter__(self):
-        return iter(self._map)
-
-    def __contains__(self, x):
-        return x in self._map
+        return torch.cat([value[..., start:start + count].to(torch.float32) for value in features], dim=1)

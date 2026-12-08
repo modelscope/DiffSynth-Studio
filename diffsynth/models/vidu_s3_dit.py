@@ -13,8 +13,9 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .vidu_s3_kernels import RotaryPhases, apply_rotary
+from .vidu_s3_quant import ViduInt8Linear
+from ..core.vram.dtype_guard import DtypeGuardMixin
 from ..core.attention import attention_forward
-from ..core.quant.backends.vidu import ViduInt8Linear
 
 
 class TimestepEmbedding(nn.Module):
@@ -66,7 +67,7 @@ class GatedMLP(nn.Module):
         return self.linear_fc2((F.silu(gate.float()) * up.float()).to(x.dtype))
 
 
-class CaptionEmbedding(nn.Module):
+class CaptionEmbedding(DtypeGuardMixin, nn.Module):
     def __init__(
         self, text_dim: int, hidden_size: int, caption_length: int, *,
         dtype: torch.dtype | None = None, buffer_dtype: torch.dtype | None = None,
@@ -74,6 +75,10 @@ class CaptionEmbedding(nn.Module):
         super().__init__()
         self.register_buffer("y_embedding", torch.empty(caption_length, text_dim, dtype=buffer_dtype))
         self.y_proj = nn.Linear(text_dim, hidden_size, dtype=dtype)
+
+    @property
+    def dtype_guarded_tensor_names(self):
+        return ("y_embedding",)
 
     def forward(self, prompt: Tensor) -> Tensor:
         return self.y_proj(prompt)
@@ -138,8 +143,6 @@ def heads_to_sequence(value: Tensor, counts: Sequence[int], group: dist.ProcessG
                            input_split_sizes=list(counts), group=group)
     output = output.reshape(size, local, *value.shape[1:]).movedim(0, 1)
     return output.flatten(1, 2).contiguous()
-
-
 
 
 class KV(NamedTuple):
@@ -468,7 +471,6 @@ class FinalLayer(nn.Module):
 
 class ViduS3DiT(nn.Module):
     _repeated_blocks = ["DenseBlock"]
-    preserve_checkpoint_dtype = True
 
     KIND = "mini"
     num_chunks = 0
