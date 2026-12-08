@@ -1,21 +1,9 @@
 """On-demand tensor access used by CPU offload and disk offload."""
 
-import weakref
-
 import torch
 
 from ..device import resolve_device
-from .safetensors_io import SafetensorsFile
-
-
-def _pin_exact(tensor):
-    if tensor.is_pinned() or not torch.cuda.is_available():
-        return tensor
-    nbytes = tensor.numel() * tensor.element_size()
-    if nbytes > 0 and int(torch.cuda.cudart().cudaHostRegister(tensor.data_ptr(), nbytes, 0)) == 0:
-        weakref.finalize(tensor.untyped_storage(), torch.cuda.cudart().cudaHostUnregister, tensor.data_ptr())
-        return tensor
-    return tensor.pin_memory()
+from .safetensors_io import SafetensorsFile, pin_host_tensor
 
 
 class SafetensorsCompatibleTensor:
@@ -107,7 +95,7 @@ class DiskMap:
         if self.rename_dict is not None: name = self.rename_dict[name]
         param = self.files[self.name_map[name]].get_tensor(name, dtype=self.torch_dtype)
         if self.pin_memory and isinstance(param, torch.Tensor) and param.device.type == "cpu":
-            param = _pin_exact(param)
+            param = pin_host_tensor(param)
         return param
 
     def materialize(self):
@@ -172,5 +160,5 @@ class SliceDiskMap(DiskMap):
         if self.torch_dtype is not None:
             param = param.to(self.torch_dtype)
         if self.pin_memory and param.device.type == "cpu":
-            return _pin_exact(param)
+            return pin_host_tensor(param)
         return param.clone() if param.device.type == "cpu" else param
