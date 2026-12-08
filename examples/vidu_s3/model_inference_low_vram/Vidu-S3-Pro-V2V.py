@@ -37,7 +37,7 @@ dataset_snapshot_download(
 )
 prompt = open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-V2V/editing_example_prompt.txt").read()
 video_data = VideoData("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-V2V/editing_example_source.mp4")
-video = [video_data[i] for i in range(25)]
+video = [video_data[i] for i in range(241)]  # ~10s at 24fps (4k+1 frames)
 reference_images = [
     Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-V2V/editing_example_subject.webp"),
     Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-V2V/editing_example_background.png"),
