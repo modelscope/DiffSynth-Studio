@@ -256,6 +256,7 @@ class WanVideoPipeline(BasePipeline):
         # Classifier-free guidance
         cfg_scale: float = 5.0,
         cfg_merge: bool = False,
+        cfg_interval: tuple[float, float] = (0.0, 1.0),
         # Boundary
         switch_DiT_boundary: float = 0.875,
         # Scheduler
@@ -286,6 +287,11 @@ class WanVideoPipeline(BasePipeline):
         progress_bar_cmd=tqdm,
         output_type: Literal["quantized", "floatpoint"] = "quantized",
     ):
+        if not isinstance(cfg_interval, (tuple, list)) or len(cfg_interval) != 2 or not (cfg_interval[0] <= cfg_interval[1]):
+            # NOTE: 用 `not (a <= b)` 而不是 `a > b`，这样 NaN 也会被拒绝，避免静默禁用 CFG。
+            raise ValueError(f"cfg_interval must be a (min_sigma, max_sigma) pair with min_sigma <= max_sigma, got {cfg_interval}.")
+        cfg_interval = (float(cfg_interval[0]), float(cfg_interval[1]))
+
         # Scheduler
         self.scheduler.set_timesteps(num_inference_steps, denoising_strength=denoising_strength, shift=sigma_shift)
         
@@ -343,19 +349,62 @@ class WanVideoPipeline(BasePipeline):
             timestep = timestep.unsqueeze(0).to(dtype=self.torch_dtype, device=self.device)
             
             # Inference
+            use_cfg = (
+                (cfg_scale != 1.0)
+                if cfg_interval == (0.0, 1.0)
+                else ((cfg_scale != 1.0) and (cfg_interval[0] <= self.scheduler.sigmas[progress_id].item() <= cfg_interval[1]))
+            )
             if cfg_merge:
                 if parallel_context.get_cfg_group() is not None: raise ValueError("cfg_merge cannot be combined with CFG parallelism")
-                noise_pred_posi = self.model_fn(**models, **inputs_shared, **inputs_posi, timestep=timestep)
-                if cfg_scale != 1.0:
+                if use_cfg:
+                    noise_pred_posi = self.model_fn(**models, **inputs_shared, **inputs_posi, timestep=timestep)
                     noise_pred_posi, noise_pred_nega = noise_pred_posi.chunk(2, dim=0)
                     noise_pred = noise_pred_nega + cfg_scale * (noise_pred_posi - noise_pred_nega)
                 else:
-                    noise_pred = noise_pred_posi
+                    batch_size = inputs_shared["latents"].shape[0]
+                    step_inputs_shared = dict(inputs_shared)
+                    step_inputs_shared["cfg_merge"] = False
+                    for name in WanVideoUnit_CfgMerger.CONCAT_TENSOR_NAMES:
+                        tensor = step_inputs_shared.get(name)
+                        if tensor is not None and tensor.shape[0] == 2 * batch_size:
+                            step_inputs_shared[name] = tensor[:batch_size]
+                    noise_pred = self.model_fn(**models, **step_inputs_shared, **inputs_posi, timestep=timestep)
             else:
-                noise_pred = self.cfg_guided_model_fn(
-                    self.model_fn, cfg_scale, inputs_shared, inputs_posi, inputs_nega,
-                    **models, timestep=timestep
-                )
+                cfg_group = parallel_context.get_cfg_group()
+                if cfg_group is not None:
+                    if not use_cfg:
+                        # _cfg_parallel_model_fn raises ValueError when cfg_scale == 1.0; run positive branch locally
+                        # without TeaCache so all CFG ranks stay bit-exact in lockstep.
+                        step_inputs_posi = (
+                            {k: v for k, v in inputs_posi.items() if k != "tea_cache"}
+                            if "tea_cache" in inputs_posi
+                            else inputs_posi
+                        )
+                        if inputs_shared.get("positive_only_lora", None) is not None:
+                            self.load_lora(self.dit, state_dict=inputs_shared["positive_only_lora"], verbose=0)
+                        noise_pred = self.model_fn(**step_inputs_posi, **inputs_shared, **models, timestep=timestep)
+                        if inputs_shared.get("positive_only_lora", None) is not None:
+                            self.clear_lora(verbose=0)
+                        if "tea_cache" in inputs_posi:
+                            inputs_posi["tea_cache"].skip_step()
+                        if "tea_cache" in inputs_nega:
+                            inputs_nega["tea_cache"].skip_step()
+                    else:
+                        noise_pred = self.cfg_guided_model_fn(
+                            self.model_fn, cfg_scale, inputs_shared, inputs_posi, inputs_nega,
+                            **models, timestep=timestep
+                        )
+                        inactive_inputs = inputs_nega if parallel_context.get_cfg_rank() == 0 else inputs_posi
+                        if "tea_cache" in inactive_inputs:
+                            inactive_inputs["tea_cache"].skip_step()
+                else:
+                    effective_cfg_scale = cfg_scale if use_cfg else 1.0
+                    noise_pred = self.cfg_guided_model_fn(
+                        self.model_fn, effective_cfg_scale, inputs_shared, inputs_posi, inputs_nega,
+                        **models, timestep=timestep
+                    )
+                    if not use_cfg and "tea_cache" in inputs_nega:
+                        inputs_nega["tea_cache"].skip_step()
 
             # Scheduler
             inputs_shared["latents"] = self.scheduler.step(noise_pred, self.scheduler.timesteps[progress_id], inputs_shared["latents"])
@@ -851,9 +900,11 @@ class WanVideoUnit_TeaCache(PipelineUnit):
 
 
 class WanVideoUnit_CfgMerger(PipelineUnit):
+    CONCAT_TENSOR_NAMES = ("context", "clip_feature", "y", "reference_latents")
+
     def __init__(self):
         super().__init__(take_over=True)
-        self.concat_tensor_names = ["context", "clip_feature", "y", "reference_latents"]
+        self.concat_tensor_names = list(self.CONCAT_TENSOR_NAMES)
 
     def process(self, pipe: WanVideoPipeline, inputs_shared, inputs_posi, inputs_nega):
         if not inputs_shared["cfg_merge"]:
@@ -866,6 +917,8 @@ class WanVideoUnit_CfgMerger(PipelineUnit):
                 inputs_shared[name] = torch.concat((tensor_posi, tensor_nega), dim=0)
             elif tensor_shared is not None:
                 inputs_shared[name] = torch.concat((tensor_shared, tensor_shared), dim=0)
+        if "tea_cache" in inputs_posi:
+            inputs_shared["tea_cache"] = inputs_posi["tea_cache"]
         inputs_posi.clear()
         inputs_nega.clear()
         return inputs_shared, inputs_posi, inputs_nega
@@ -1358,33 +1411,59 @@ class TeaCache:
         self.rel_l1_thresh = rel_l1_thresh
         self.previous_residual = None
         self.previous_hidden_states = None
+        self.previous_dit_id = None
         
         self.coefficients_dict = {
             "Wan2.1-T2V-1.3B": [-5.21862437e+04, 9.23041404e+03, -5.28275948e+02, 1.36987616e+01, -4.99875664e-02],
             "Wan2.1-T2V-14B": [-3.03318725e+05, 4.90537029e+04, -2.65530556e+03, 5.87365115e+01, -3.15583525e-01],
             "Wan2.1-I2V-14B-480P": [2.57151496e+05, -3.54229917e+04,  1.40286849e+03, -1.35890334e+01, 1.32517977e-01],
             "Wan2.1-I2V-14B-720P": [ 8.10705460e+03,  2.13393892e+03, -3.72934672e+02,  1.66203073e+01, -4.17769401e-02],
+            # Wan2.2-TI2V-5B: fitted on the real model (30 layers, 832x480, 20/50 steps).
+            # x = rel-L1 drift of the timestep modulation, y = rel-L1 drift of the DiT block output;
+            # quartic fit R^2 = 0.923. Recommended rel_l1_thresh <= 0.01 (~1.5x at 50 steps, PSNR ~25 dB).
+            "Wan2.2-TI2V-5B": [-3.91624004e+03, 1.27631656e+03, -1.27224965e+02, 7.14465844e+00, -5.55491255e-02],
+            # Uncalibrated direct rel-L1. Kept only for tests/ablation; NOT safe for production
+            # (thresh >= 0.2 skips 75-90% of steps and destroys the output on Wan2.2).
+            "raw_l1": [1.0, 0.0],
         }
         if model_id not in self.coefficients_dict:
             supported_model_ids = ", ".join([i for i in self.coefficients_dict])
             raise ValueError(f"{model_id} is not a supported TeaCache model id. Please choose a valid model id in ({supported_model_ids}).")
         self.coefficients = self.coefficients_dict[model_id]
 
+    def skip_step(self):
+        self.step = (self.step + 1) % self.num_inference_steps
+        self.accumulated_rel_l1_distance = 0
+        self.previous_modulated_input = None
+        self.previous_residual = None
+        self.previous_dit_id = None
+
     def check(self, dit: WanModel, x, t_mod):
         modulated_inp = t_mod.clone()
-        if self.step == 0 or self.step == self.num_inference_steps - 1:
+        dit_id = id(dit)
+        needs_reset = (
+            self.previous_modulated_input is None
+            or modulated_inp.shape != self.previous_modulated_input.shape
+            or self.previous_dit_id != dit_id
+        )
+        if self.step == 0 or self.step == self.num_inference_steps - 1 or needs_reset:
             should_calc = True
             self.accumulated_rel_l1_distance = 0
+            if needs_reset:
+                self.previous_residual = None
         else:
             coefficients = self.coefficients
             rescale_func = np.poly1d(coefficients)
-            self.accumulated_rel_l1_distance += rescale_func(((modulated_inp-self.previous_modulated_input).abs().mean() / self.previous_modulated_input.abs().mean()).cpu().item())
+            denom = self.previous_modulated_input.abs().mean()
+            rel_l1 = ((modulated_inp - self.previous_modulated_input).abs().mean() / denom).cpu().item() if denom > 0 else float("inf")
+            self.accumulated_rel_l1_distance += rescale_func(rel_l1)
             if self.accumulated_rel_l1_distance < self.rel_l1_thresh:
                 should_calc = False
             else:
                 should_calc = True
                 self.accumulated_rel_l1_distance = 0
         self.previous_modulated_input = modulated_inp
+        self.previous_dit_id = dit_id
         self.step += 1
         if self.step == self.num_inference_steps:
             self.step = 0
