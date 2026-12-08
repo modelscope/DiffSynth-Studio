@@ -4,6 +4,7 @@ import json
 import os
 import struct
 import threading
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import torch
@@ -67,6 +68,19 @@ def _staging_buffer(nbytes):
 
 class UnsupportedSafetensorsDtype(NotImplementedError):
     pass
+
+
+def pin_host_tensor(tensor):
+    if tensor.is_pinned():
+        return tensor
+    if not torch.cuda.is_available():
+        return tensor.pin_memory()
+    nbytes = tensor.numel() * tensor.element_size()
+    if nbytes > 0 and int(torch.cuda.cudart().cudaHostRegister(tensor.data_ptr(), nbytes, 0)) == 0:
+        weakref.finalize(tensor.untyped_storage(), torch.cuda.cudart().cudaHostUnregister, tensor.data_ptr())
+        return tensor
+    else:
+        return tensor.pin_memory()
 
 
 def _torch_dtype_or_none(tag):
@@ -284,7 +298,8 @@ class SafetensorsFile:
             source_dtype = segment[0].torch_dtype
             target_dtype = source_dtype if dtype is None else dtype
             segment_bytes = segment[-1].end - segment[0].start
-            slab = torch.empty(segment_bytes // source_dtype.itemsize, dtype=target_dtype, pin_memory=pin_memory)
+            slab = torch.empty(segment_bytes // source_dtype.itemsize, dtype=target_dtype)
+            slab = pin_host_tensor(slab) if pin_memory else slab
             base = self.data_offset + segment[0].start
             if target_dtype == source_dtype:
                 self._read_into(slab.view(torch.uint8).reshape(-1), base)
