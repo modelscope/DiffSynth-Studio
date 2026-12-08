@@ -85,6 +85,8 @@ class PrefetchScheduler:
 
     def prefetch(self, wrapper, compute_stream):
         """Build wrapper's replica on the copy stream; return (replica, event) or None. Runs on the worker."""
+        if wrapper.state != 1:
+            return None
         nbytes = wrapper._prefetch_nbytes()
         device = wrapper.computation_device
         backend = getattr(torch, wrapper.computation_device_type)
@@ -96,10 +98,7 @@ class PrefetchScheduler:
             self.copy_stream = backend.Stream(device=device)
         try:
             with backend.stream(compute_stream):
-                if wrapper.disk_offload and wrapper.onload_device == "disk":
-                    replica = wrapper.load_from_disk(wrapper.computation_dtype, device, copy_module=True, copy_stream=self.copy_stream)
-                else:
-                    replica = wrapper.cast_to(wrapper.module, wrapper.computation_dtype, device, copy_stream=self.copy_stream)
+                replica = wrapper._prefetch_replica(device, self.copy_stream)
             event = self.copy_stream.record_event()
         except torch.OutOfMemoryError:
             return None
@@ -135,10 +134,10 @@ class PrefetchMixin:
     prefetch_min_bytes = int(os.environ.get("DIFFSYNTH_PREFETCH_MIN_BYTES", 64 * 1024**2))
 
     def _prefetch_nbytes(self):
-        """Total bytes of the module's parameters and buffers."""
+        """Total bytes of the wrapper's tensors (works for module-holding and Linear-style wrappers)."""
         return sum(
             t.numel() * t.element_size()
-            for t in itertools.chain(self.module.parameters(), self.module.buffers())
+            for t in itertools.chain(self.parameters(), self.buffers())
             if t is not None
         )
 
@@ -149,6 +148,12 @@ class PrefetchMixin:
         if (self.onload_dtype, self.onload_device) == (self.computation_dtype, self.computation_device):
             return False
         return self._prefetch_nbytes() >= self.prefetch_min_bytes
+
+    def _prefetch_replica(self, device, copy_stream):
+        """Build the computation replica on the copy stream (module-style wrappers)."""
+        if self.disk_offload and self.onload_device == "disk":
+            return self.load_from_disk(self.computation_dtype, device, copy_module=True, copy_stream=copy_stream)
+        return self.cast_to(self.module, self.computation_dtype, device, copy_stream=copy_stream)
 
     def computation(self):
         """Return the computation module, consuming a prefetched replica when one is ready."""

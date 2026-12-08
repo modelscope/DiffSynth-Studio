@@ -44,7 +44,8 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
         devices = [vram_config["offload_device"], vram_config["onload_device"], vram_config["preparing_device"], vram_config["computation_device"]]
         device = [d for d in devices if d != "disk"][0]
         dtypes = [vram_config["offload_dtype"], vram_config["onload_dtype"], vram_config["preparing_dtype"], vram_config["computation_dtype"]]
-        dtype = [d for d in dtypes if d != "disk"][0]
+        # torch_dtype=None (load_checkpoint_dtype): materialize in checkpoint dtype, no downcast.
+        dtype = None if torch_dtype is None else [d for d in dtypes if d != "disk"][0]
         if vram_config["offload_device"] != "disk":
             if state_dict is None: state_dict = DiskMap(path, device, torch_dtype=dtype, pin_memory=pin_memory)
             if state_dict_converter is not None:

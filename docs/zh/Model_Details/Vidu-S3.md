@@ -1,6 +1,6 @@
 # Vidu-S3
 
-Vidu-S3 是生数科技开源的实时视频生成模型，包含 Avatar（音频驱动人像动画）与 Editing（参考图引导视频编辑）两个任务，并共享任务专属 Refiner。Mini（Dense）规格提供 bf16 与 INT8 权重，采用 backbone + refiner 两级架构与 LightVAE 流式解码。
+Vidu-S3（[GensPI/Vidu-S3](https://huggingface.co/GensPI/Vidu-S3)）是生数科技开源的实时视频生成模型，包含 Avatar（音频驱动人像动画）与 Editing（参考图引导视频编辑）两个任务，并共享任务专属 Refiner。Mini（Dense）规格提供 bf16 与 INT8 权重；Pro（MoE）规格将原始 TP4 分片权重 repackage 为单卡原生 bf16 与 W4A8 权重（[DiffSynth-Studio/Vidu-S3-Repackage](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)），以支持单卡 offload 推理。两者均采用 backbone + refiner 两级架构与 LightVAE 流式解码。
 
 ## 安装
 
@@ -34,50 +34,65 @@ from diffsynth.pipelines.vidu_s3 import ViduS3AvatarPipeline, ModelConfig
 from diffsynth.core.attention.registry import register_attention_implementation
 from diffsynth.utils.custom_ops import sage_attention_8bit
 from diffsynth.utils.data.audio_video import write_video_audio
+from diffsynth.core.quant import QuantizeConfig, MixedQuantizeConfig
+from modelscope import dataset_snapshot_download
 
 vram_config = {
-    "offload_dtype": "disk", "offload_device": "disk",
-    "onload_dtype": "disk", "onload_device": "disk",
+    "offload_dtype": torch.bfloat16, "offload_device": "cpu",
+    "onload_dtype": torch.bfloat16, "onload_device": "cpu",
     "preparing_dtype": torch.bfloat16, "preparing_device": "cuda",
     "computation_dtype": torch.bfloat16, "computation_device": "cuda",
-    "pin_memory": True,
 }
+quantize = MixedQuantizeConfig(configs=[
+    QuantizeConfig(method="entropack_lossy_quant", exclude_modules=["c_mlp.linear_fc1", "c_mlp.linear_fc2"], backend_config_kwargs={"target_bpp": 4}),
+    QuantizeConfig(method="entropack_lossy_quant", target_modules=["c_mlp.linear_fc1", "c_mlp.linear_fc2"], backend_config_kwargs={"target_bpp": 6}),
+])
 def load_timeline(path):
     data = json.load(open(path))
     return [seg["prompt"] for seg in data], [seg["time_range"] for seg in data]
+
 
 register_attention_implementation("sage_attention_8bit", sage_attention_8bit)
 pipe = ViduS3AvatarPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
     vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 0.5,
     model_configs=[
-        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-mini/backbone/bf16/model-*.safetensors", **vram_config),
+        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-mini/backbone/bf16/model-*.safetensors", **vram_config, quantize=quantize),
         ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/avatar/quantized/model-*.safetensors", **vram_config),
         ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="lightvae/decoder.safetensors", **vram_config),
         ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="audio_vae/model.safetensors", computation_dtype=torch.float32),
-        ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="model-*.safetensors", **vram_config),
+        ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="model-*.safetensors", **vram_config, quantize=quantize),
         ModelConfig(model_id="facebook/wav2vec2-base-960h", origin_file_pattern="model.safetensors"),
         ModelConfig(model_id="Wan-AI/Wan2.2-TI2V-5B", origin_file_pattern="Wan2.2_VAE.pth", **vram_config),
     ],
     tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./", **vram_config),
 )
-prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-IA2V/avatar_example_prompt.json")
-first_frame = Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-IA2V/avatar_example_image.png")
-audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-IA2V/avatar_example_audio.wav", resample=True, resample_rate=48000)
+dataset_snapshot_download(
+    dataset_id="DiffSynth-Studio/diffsynth_example_dataset",
+    local_dir="data/diffsynth_example_dataset",
+    allow_file_pattern="vidu_s3/Vidu-S3-Mini-Avatar/*",
+)
+prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_example_prompt.json")
+first_frame = Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_example_image.png")
+audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_example_audio.wav", resample=True, resample_rate=48000)
 audio = convert_to_stereo(audio).unsqueeze(0)
 images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, height=688, width=384, audio=audio, duration=10, seed=42)
 mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
-write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-IA2V.mp4", fps=24, audio_sample_rate=48000)
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar.mp4", fps=24, audio_sample_rate=48000)
 ```
 
 ## 模型总览
 
 |模型 ID|推理|低显存推理|全量训练|全量训练后验证|LoRA 训练|LoRA 训练后验证|
 |-|-|-|-|-|-|-|
-|[GensPI/Vidu-S3: Avatar-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-IA2V.py)|-|-|-|-|
-|[GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-IA2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-IA2V.py)|-|-|-|-|
-|[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-V2V.py)|-|-|-|-|
-|[GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-V2V.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-V2V.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Avatar-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-Avatar.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Editing.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-Editing.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-Avatar.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-W4A8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-Avatar.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-Editing.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-W4A8-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-Editing.py)|-|-|-|-|
 
 ## 模型推理
 
@@ -122,31 +137,58 @@ images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
 ### Editing（`ViduS3EditingPipeline`）
 
 ```python
+import os
+# Attention backend. Replace with any available implementation, e.g.
+# "flash_attention_3", "flash_attention_2", "sage_attention", "xformers", "torch".
+os.environ["DIFFSYNTH_ATTENTION_IMPLEMENTATION"] = "sage_attention_8bit"
+
+import torch
+from diffsynth.utils.data import VideoData
 from PIL import Image
 from diffsynth.pipelines.vidu_s3_editing import ViduS3EditingPipeline, ModelConfig
-from diffsynth.utils.data import VideoData
+from diffsynth.core.attention.registry import register_attention_implementation
+from diffsynth.utils.custom_ops import sage_attention_8bit
 from diffsynth.utils.data.audio_video import write_video_audio
+from diffsynth.core.quant import QuantizeConfig, MixedQuantizeConfig
+from modelscope import dataset_snapshot_download
 
+vram_config = {
+    "offload_dtype": torch.bfloat16, "offload_device": "cpu",
+    "onload_dtype": torch.bfloat16, "onload_device": "cpu",
+    "preparing_dtype": torch.bfloat16, "preparing_device": "cuda",
+    "computation_dtype": torch.bfloat16, "computation_device": "cuda",
+}
+quantize = MixedQuantizeConfig(configs=[
+    QuantizeConfig(method="entropack_lossy_quant", exclude_modules=["c_mlp.linear_fc1", "c_mlp.linear_fc2"], backend_config_kwargs={"target_bpp": 4}),
+    QuantizeConfig(method="entropack_lossy_quant", target_modules=["c_mlp.linear_fc1", "c_mlp.linear_fc2"], backend_config_kwargs={"target_bpp": 6}),
+])
+register_attention_implementation("sage_attention_8bit", sage_attention_8bit)
 pipe = ViduS3EditingPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
+    vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 0.5,
     model_configs=[
-        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-mini/backbone/bf16/model-*.safetensors"),
-        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/editing/quantized/model-*.safetensors"),
-        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="lightvae/decoder.safetensors"),
-        ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="model-*.safetensors"),
-        ModelConfig(model_id="Wan-AI/Wan2.2-TI2V-5B", origin_file_pattern="Wan2.2_VAE.pth"),
+        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-mini/backbone/bf16/model-*.safetensors", **vram_config, quantize=quantize),
+        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/editing/quantized/model-*.safetensors", **vram_config),
+        ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="lightvae/decoder.safetensors", **vram_config),
+        ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="model-*.safetensors", **vram_config, quantize=quantize),
+        ModelConfig(model_id="Wan-AI/Wan2.2-TI2V-5B", origin_file_pattern="Wan2.2_VAE.pth", **vram_config),
     ],
-    tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./"),
+    tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./", **vram_config),
 )
-prompt = open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-V2V/editing_example_prompt.txt").read()
-video_data = VideoData("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-V2V/editing_example_source.mp4")
-video = [video_data[i] for i in range(241)]  # ~10s at 24fps
+dataset_snapshot_download(
+    dataset_id="DiffSynth-Studio/diffsynth_example_dataset",
+    local_dir="data/diffsynth_example_dataset",
+    allow_file_pattern="vidu_s3/Vidu-S3-Mini-Editing/*",
+)
+prompt = open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Editing/editing_example_prompt.txt").read()
+video_data = VideoData("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Editing/editing_example_source.mp4")
+video = [video_data[i] for i in range(241)]  # ~10s at 24fps (4k+1 frames)
 reference_images = [
-    Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-V2V/editing_example_subject.webp"),
-    Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-V2V/editing_example_background.png"),
+    Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Editing/editing_example_subject.webp"),
+    Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Editing/editing_example_background.png"),
 ]
 images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42)
-write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-V2V.mp4", fps=24)
+write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-Editing.mp4", fps=24)
 ```
 
 输入参数：
@@ -162,7 +204,9 @@ Editing 无音频分支，输出为无声视频——如需声音请自行混入
 ### 量化与显存说明
 
 * Mini INT8 与 Refiner INT8 通过自定义量化后端 `vidu_w8a8_int8` 加载，采用混合 group size（fc1=128、fc2=64）。
-* 显存不足时使用 cpu/disk offload，disk offload 配置见 `model_inference_low_vram` 脚本。
+* Pro（MoE）W4A8 为单卡原生预量化权重，通过 `vidu_w4a8` 方法加载（4bit 符号-幅值打包 + G16 uint8 组 scale + fp32 通道 scale）；Pro bf16 为单卡原生全精度权重，无需 TP 切分。
+* 量化层的 fp32 scale 等原生 dtype 张量由 `DtypeGuardMixin` 与 device-only 搬运路径全程保持，见 [VRAM 管理](../API_Reference/core/vram.md)。
+* 显存不足时使用 cpu/disk offload，disk offload 配置见 `model_inference_low_vram` 脚本；Fast wrapper 提供 pin_memory 与异步权重预取加速。
 
 ### 样例数据集
 

@@ -179,6 +179,7 @@ class ViduS3AvatarPipeline(BasePipeline):
         dit.reset()
         sigmas, timesteps = self.scheduler.set_timesteps_fn(special_case="avatar")
         self.scheduler.sigmas, self.scheduler.timesteps = sigmas, timesteps
+        self.load_models_to_device(self.in_iteration_models)
         dit.grid = inputs["grid"]
         chunks = 1 + round(inputs["duration"] * 2)
         latents = []

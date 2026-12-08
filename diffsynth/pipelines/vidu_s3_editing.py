@@ -145,6 +145,7 @@ class ViduS3EditingPipeline(BasePipeline):
     def generate_editing_moe(self, inputs, progress_bar_cmd):
         dit = self.dit
         dit.reset()
+        self.load_models_to_device(self.in_iteration_models)
         height, width = inputs["grid"]
         dit.grid = inputs["grid"]
         dit.references = dit.prepare_references(inputs["reference_latents"], 2)
