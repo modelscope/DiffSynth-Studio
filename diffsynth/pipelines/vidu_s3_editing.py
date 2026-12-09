@@ -10,6 +10,7 @@ from ..diffusion.flow_match import FlowMatchScheduler
 from ..core.loader.config import ModelConfig
 from ..core.device.npu_compatible_device import get_device_type
 from ..models.vidu_s3_dit import ViduS3EditingDiT
+from ..models.vidu_s3_kvcache import build_kv_compressor
 from ..models.vidu_s3_refiner import ViduS3Refiner
 from ..models.vidu_s3_text_encoder import ViduS3TextEncoder
 from ..models.vidu_s3_light_vae import ViduS3LightVAE
@@ -85,11 +86,13 @@ class ViduS3EditingPipeline(BasePipeline):
         seed: int = 42,
         rand_device: str = "cpu",
         progress_bar_cmd: Callable = tqdm,
+        kv_compress_config: list | dict | None = None,
     ):
         inputs_shared = {
             "prompt": prompt, "video": video, "reference_images": reference_images,
             "height": height, "width": width,
             "seed": seed, "rand_device": rand_device, "cfg_scale": 1.0,
+            "kv_compress_config": kv_compress_config,
         }
         inputs_posi, inputs_nega = {}, {}
         for unit in self.units:
@@ -115,6 +118,7 @@ class ViduS3EditingPipeline(BasePipeline):
 
     def denoise_backbone(self, inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd):
         self.dit.reset()
+        self.dit.kv_compressor = build_kv_compressor(inputs_shared["kv_compress_config"])
         self.scheduler.set_timesteps(special_case="editing")
         self.load_models_to_device(self.in_iteration_models)
         steps = self.scheduler.sigmas.flip(0)
@@ -132,6 +136,7 @@ class ViduS3EditingPipeline(BasePipeline):
                 velocity = self.model_fn(self.dit, video.to(self.torch_dtype), step_id, write, **inputs_shared)
                 video = self.step(self.scheduler, video, progress_id, velocity)
             latents.append(video.contiguous())
+        self.dit.reset()
         return latents
 
     def refine_and_decode(self, inputs, latents, progress_bar_cmd):

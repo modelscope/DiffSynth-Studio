@@ -11,6 +11,7 @@ from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_
 from ..core.attention import attention_forward
 from ..core.vram.dtype_guard import DtypeGuardMixin
 from .vidu_s3_dit import AdaLN, TimestepEmbedding, CaptionEmbedding
+from .vidu_s3_kvcache import pack_kv, unpack_kv, kv_tokens
 
 
 class AvatarPositions(NamedTuple):
@@ -467,6 +468,7 @@ class ViduS3AvatarMoEDiT(nn.Module):
         )
         self.final_layer = FinalLayer(hidden_size, video_channels)
         self._adaln_precomputed = False
+        self.kv_compressor = None
         self.reset()
 
     def reset(self):
@@ -499,9 +501,9 @@ class ViduS3AvatarMoEDiT(nn.Module):
                 refs = self.patch_embed(torch.cat([ref[0].permute(1, 2, 3, 0).flatten(0, 2) for ref in references]))
             caption = self.c_embed(prompt) if not self.caption_cache else None
             cached = self.history[0]
-            cached_frames = [len(key) // (height * width) for key, _, _, _ in cached]
+            cached_frames = [kv_tokens(key) // (height * width) for key, _, _, _ in cached]
             past_frames = sum(cached_frames)
-            past_audio = sum(len(key) for _, _, key, _ in cached)
+            past_audio = sum(kv_tokens(key) for _, _, key, _ in cached)
             audio_length = audio.shape[-1]
             audio = self.a_embed(audio[0].T)
             pos = AvatarPositions(
@@ -521,11 +523,11 @@ class ViduS3AvatarMoEDiT(nn.Module):
             caption_pending = self.caption_cache if not self.caption_cache else None
             for i, (block, history) in enumerate(zip(self.vidu_blocks, self.history)):
                 x, audio, refs, caption, current = block.avatar(
-                    x, audio, refs, caption, step, pos, history,
+                    x, audio, refs, caption, step, pos, unpack_kv(history, self.kv_compressor),
                     caption_kv=None if caption_kv is None else caption_kv[i], caption_pending=caption_pending,
                 )
                 if commit:
-                    pending.append((*history, current))
+                    pending.append((*history, pack_kv(current, self.kv_compressor)))
             if commit:
                 total, start, keep = past_frames + frames, 0, []
                 for i, count in enumerate((*cached_frames, frames)):
@@ -581,6 +583,7 @@ class ViduS3EditingMoEDiT(nn.Module):
         )
         self.final_layer = FinalLayer(hidden_size, video_channels)
         self._adaln_precomputed = False
+        self.kv_compressor = None
         self.reset()
 
     def reset(self):
@@ -632,8 +635,9 @@ class ViduS3EditingMoEDiT(nn.Module):
             cache_sink = len(self.history[0]) < self.sink_frames
             pending = []
             for i, block in enumerate(self.vidu_blocks):
+                history = unpack_kv(self.history[i], self.kv_compressor)
                 x, source, current = block.editing(
-                    x, source, step, self.conditions[i], pos, self.history[i], cache_sink, workspace=self.workspace[i],
+                    x, source, step, self.conditions[i], pos, history, cache_sink, workspace=self.workspace[i],
                 )
                 if commit:
                     self.workspace[i].clear()
@@ -646,7 +650,7 @@ class ViduS3EditingMoEDiT(nn.Module):
     def commit_editing(self, current):
         pending = []
         for history, kv in zip(self.history, current, strict=True):
-            updated = (*history, kv)
+            updated = (*history, pack_kv(kv, self.kv_compressor))
             if len(updated) > self.cache_frames:
                 updated = updated[:self.sink_frames] + updated[-(self.cache_frames - self.sink_frames):]
             pending.append(updated)

@@ -134,6 +134,7 @@ Parameters:
 * `duration`: clip length in seconds, 0.5s steps, ≥1s.
 * `height` / `width`: output resolution in pixels (default `512×512`), rounded to multiples of 16. Their product is the target area; reference images are fitted to this same area keeping their own aspect ratio. Recommended area presets: `512×512` (≈512²), `720p` (≈960²), `1080p` (≈1440²) — pick `height`/`width` by your aspect ratio so that `height*width` ≈ the preset area.
 * `seed`: random seed, default 42.
+* `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
 
 ### Editing (`ViduS3EditingPipeline`)
 
@@ -199,6 +200,7 @@ Parameters:
 * `reference_images`: 0–2 images, ordered to match `<Image1>/<Image2>` in the prompt. With no reference image the edit is text-guided.
 * `height` / `width`: output resolution in pixels (default `512×512`), rounded to multiples of 16. Reference images are fitted to the `height*width` area keeping their own aspect ratio. Recommended area presets: `512²`, `960²` (720p), `1440²` (1080p).
 * `seed`: random seed, default 42.
+* `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
 
 Editing has no audio branch; its output is silent video — mux the source audio separately if needed.
 

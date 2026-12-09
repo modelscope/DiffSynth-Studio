@@ -14,6 +14,7 @@ from torch.nn import functional as F
 
 from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_rotary
 from .vidu_s3_quant import ViduInt8Linear
+from .vidu_s3_kvcache import pack_kv, unpack_kv
 from ..core.vram.dtype_guard import DtypeGuardMixin
 from ..core.attention import attention_forward
 
@@ -469,6 +470,7 @@ class ViduS3AvatarDiT(nn.Module):
         )
         self.final_layer = FinalLayer(hidden_size, video_channels)
         self._adaln_precomputed = False
+        self.kv_compressor = None
         self.reset()
 
     def reset(self):
@@ -491,7 +493,7 @@ class ViduS3AvatarDiT(nn.Module):
         conditions, raw_audio = [], []
         for i, block in enumerate(self.vidu_blocks):
             caption, audio, reference, condition, audio_kv = block.prepare_conditions(
-                caption, audio, reference, [part.audio[i] for part in self.history],
+                caption, audio, reference, unpack_kv([part.audio[i] for part in self.history], self.kv_compressor),
                 audio_rope, history_rope, ref_rope, reference_ids)
             conditions.append(condition)
             raw_audio.append(audio_kv)
@@ -503,11 +505,12 @@ class ViduS3AvatarDiT(nn.Module):
         tokens = self.patch_embed(video[0].permute(1, 2, 3, 0).flatten(0, 2))
         saved = []
         for i, (block, condition) in enumerate(zip(self.vidu_blocks, conditions)):
-            tokens, kv = block(tokens, step, condition, [part.video[i] for part in self.history], video_rope, history_rope)
+            history = unpack_kv([part.video[i] for part in self.history], self.kv_compressor)
+            tokens, kv = block(tokens, step, condition, history, video_rope, history_rope)
             if write:
-                saved.append(kv)
+                saved.append(pack_kv(kv, self.kv_compressor))
         if write:
-            self.history = (*self.history, ChunkKV(saved, self.raw_audio))
+            self.history = (*self.history, ChunkKV(saved, pack_kv(self.raw_audio, self.kv_compressor)))
             if len(self.history) > self.sink_chunks + self.window_chunks:
                 self.history = self.history[:self.sink_chunks] + self.history[-self.window_chunks:]
         return self.final_layer(tokens, step).reshape(frames, height, width, -1).permute(3, 0, 1, 2).unsqueeze(0)
@@ -548,6 +551,7 @@ class ViduS3EditingDiT(nn.Module):
         )
         self.final_layer = FinalLayer(hidden_size, video_channels)
         self._adaln_precomputed = False
+        self.kv_compressor = None
         self.reset()
 
     def reset(self):
@@ -595,11 +599,12 @@ class ViduS3EditingDiT(nn.Module):
         cache_sink = len(self.history) < self.sink_chunks
         saved = []
         for i, block in enumerate(self.vidu_blocks):
+            history = unpack_kv([part[i] for part in self.history], self.kv_compressor)
             video, source, video_kv = block.forward_editing(
-                video, source, step, self.conditions[i], [part[i] for part in self.history], pos, cache_sink=cache_sink,
+                video, source, step, self.conditions[i], history, pos, cache_sink=cache_sink,
             )
             if commit:
-                saved.append(video_kv)
+                saved.append(pack_kv(video_kv, self.kv_compressor))
         if commit:
             self.history = (*self.history, saved)
             if len(self.history) > self.sink_chunks + self.window_chunks:

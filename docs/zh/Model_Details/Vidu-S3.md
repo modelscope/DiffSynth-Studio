@@ -134,6 +134,7 @@ images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
 * `duration`: 生成时长（秒），0.5 秒步进，≥1 秒。
 * `height` / `width`: 输出分辨率（像素，默认 `512×512`），取整到 16 的倍数。两者乘积即目标面积；参考图按同一面积保各自宽高比缩放。推荐面积档位：`512×512`（≈512²）、`720p`（≈960²）、`1080p`（≈1440²）——按宽高比选取 `height`/`width` 使 `height*width` ≈ 档位面积。
 * `seed`: 随机种子，默认 42。
+* `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。
 
 ### Editing（`ViduS3EditingPipeline`）
 
@@ -199,6 +200,7 @@ write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu
 * `reference_images`: 0–2 张参考图，顺序对应提示词中的 `<Image1>/<Image2>`。不给参考图时为纯文本引导编辑。
 * `height` / `width`: 输出分辨率（像素，默认 `512×512`），取整到 16 的倍数。参考图按 `height*width` 面积保各自宽高比缩放。推荐面积档位：`512²`、`960²`（720p）、`1440²`（1080p）。
 * `seed`: 随机种子，默认 42。
+* `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。
 
 Editing 无音频分支，输出为无声视频——如需声音请自行混入源音频。
 

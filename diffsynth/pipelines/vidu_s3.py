@@ -12,6 +12,7 @@ from ..core.loader.config import ModelConfig
 from ..core.device.npu_compatible_device import get_device_type
 from ..models.vidu_s3_dit import ViduS3AvatarDiT, ChunkKV
 from ..models.vidu_s3_moe_dit import ViduS3AvatarMoEDiT
+from ..models.vidu_s3_kvcache import build_kv_compressor, kv_tokens
 from ..models.vidu_s3_refiner import ViduS3Refiner
 from ..models.vidu_s3_text_encoder import ViduS3TextEncoder
 from ..models.vidu_s3_wav2vec import ViduS3Wav2Vec
@@ -108,12 +109,14 @@ class ViduS3AvatarPipeline(BasePipeline):
         seed: int = 42,
         rand_device: str = "cpu",
         progress_bar_cmd: Callable = tqdm,
+        kv_compress_config: list | dict | None = None,
     ):
         inputs_shared = {
             "prompts": prompts, "time_ranges": time_ranges, "first_frame": first_frame, "audio": audio,
             "references": references, "reference_time_ranges": reference_time_ranges, "duration": duration,
             "height": height, "width": width, "seed": seed,
             "rand_device": rand_device, "cfg_scale": 1.0,
+            "kv_compress_config": kv_compress_config,
         }
         inputs_posi, inputs_nega = {}, {}
         for unit in self.units:
@@ -155,6 +158,7 @@ class ViduS3AvatarPipeline(BasePipeline):
 
     def denoise_backbone(self, inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd):
         self.dit.reset()
+        self.dit.kv_compressor = build_kv_compressor(inputs_shared["kv_compress_config"])
         self.scheduler.set_timesteps(special_case="avatar")
         self.load_models_to_device(self.in_iteration_models)
         steps = self.scheduler.sigmas.flip(0)
@@ -178,6 +182,7 @@ class ViduS3AvatarPipeline(BasePipeline):
                 if clean_sink:
                     self.model_fn(self.dit, video.to(self.torch_dtype), 0, True, **inputs_shared)
             latents.append(video.contiguous())
+        self.dit.reset()
         return latents
 
     def refine_and_decode(self, inputs, latents, progress_bar_cmd):
@@ -240,8 +245,8 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
                                      device=noise.device, dtype=torch.long)
 
         # RoPE
-        history_frames = sum(len(p.video[0].key) for p in pipe.dit.history) // (height * width)
-        history_audio = sum(len(p.audio[0].key) for p in pipe.dit.history)
+        history_frames = sum(kv_tokens(p.video[0].key) for p in pipe.dit.history) // (height * width)
+        history_audio = sum(kv_tokens(p.audio[0].key) for p in pipe.dit.history)
         history_rope = video_rotary([(history_frames, height, width)], 0, head_dim, noise.device, mode="exp2")
         video_rope = video_rotary([(frames, height, width)], history_frames, head_dim, noise.device, mode="exp2")
         audio_rope = temporal_rotary(history_audio, len(dac), head_dim // 4, noise.device, mode="exp2",
