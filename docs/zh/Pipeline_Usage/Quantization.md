@@ -438,9 +438,11 @@ config_entry = {
 }
 ```
 
-注册方式有两种：
+注册方式有三种：
 
-**方式一：在 Python 代码中动态注册（推荐，即插即用）**。无需改动框架代码，在加载模型之前把条目加入 `MODEL_CONFIGS` 即可生效，仅作用于当前进程：
+**方式一：写入模型文件 metadata（推荐，自动）**。`save_quantized_model` 保存时已自动把完整条目写入 safetensors 的 `diffsynth_model_config` metadata 字段，加载时自动注册，无需任何手动操作。自行保存模型文件时也可写入该字段，详见[模型接入指南](../Developer_Guide/Integrating_Your_Model.md#将模型-config-写入模型文件可选)。如果外部 safetensors 文件没有写入 `diffsynth_model_config`，请使用下面的方式注册。
+
+**方式二：在 Python 代码中动态注册（即插即用）**。无需改动框架代码，在加载模型之前把条目加入 `MODEL_CONFIGS` 即可生效，仅作用于当前进程：
 
 ```python
 from diffsynth.configs import MODEL_CONFIGS
@@ -450,7 +452,7 @@ MODEL_CONFIGS.append(config_entry)
 
 如果该条目随量化权重一起以 JSON 文件的形式发布，也可以交给 `ModelConfig` 自动注册：把该 JSON 文件的路径填入 `origin_config_file`，调用 `download_if_necessary` 时会自动下载并追加条目（详见[配置文件格式](../API_Reference/core/loader.md#配置文件格式)）。
 
-**方式二：写入配置文件（永久生效）**。把上面的条目添加到 `diffsynth/configs/model_configs.py` 的 `MODEL_CONFIGS` 列表中，这样在本地无需再手动注册。如果你的量化权重已经公开发布，也欢迎把这个条目提交 PR 给我们，让其他用户可以直接加载。
+**方式三：写入配置文件（永久生效）**。把上面的条目添加到 `diffsynth/configs/model_configs.py` 的 `MODEL_CONFIGS` 列表中，这样在本地无需再手动注册。如果你的量化权重已经公开发布，也欢迎把这个条目提交 PR 给我们，让其他用户可以直接加载。
 
 ### 第三步：加载推理
 
