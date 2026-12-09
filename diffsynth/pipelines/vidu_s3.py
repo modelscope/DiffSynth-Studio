@@ -93,7 +93,8 @@ class ViduS3AvatarPipeline(BasePipeline):
         time_ranges: list[list[float]],
         first_frame: Image.Image,
         audio: torch.Tensor,
-        reference_images: list[Image.Image] | None = None,
+        references: list[list[Image.Image]] | None = None,
+        reference_time_ranges: list[list[float]] | None = None,
         duration: float = 10,
         height: int = 512,
         width: int = 512,
@@ -103,7 +104,7 @@ class ViduS3AvatarPipeline(BasePipeline):
     ):
         inputs_shared = {
             "prompts": prompts, "time_ranges": time_ranges, "first_frame": first_frame, "audio": audio,
-            "reference_images": reference_images, "duration": duration,
+            "references": references, "reference_time_ranges": reference_time_ranges, "duration": duration,
             "height": height, "width": width, "seed": seed,
             "rand_device": rand_device, "cfg_scale": 1.0,
         }
@@ -163,13 +164,15 @@ class ViduS3AvatarPipeline(BasePipeline):
 class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
     def __init__(self):
         super().__init__(
-            input_params=("chunk_id", "noise", "grid", "captions", "audio_ref", "speech_cond", "reference_latents", "head_latent"),
+            input_params=("chunk_id", "noise", "grid", "captions", "audio_ref", "speech_cond", "reference_segments", "head_latent"),
             output_params=("chunk_video", "conditions", "video_rope", "history_rope"),
+            onload_model_names=("dit",),
         )
 
-    def process(self, pipe, chunk_id, noise, grid, captions, audio_ref, speech_cond, reference_latents, head_latent):
+    def process(self, pipe, chunk_id, noise, grid, captions, audio_ref, speech_cond, reference_segments, head_latent):
         if not isinstance(pipe.dit, ViduS3AvatarDiT):
             return {}
+        pipe.load_models_to_device(self.onload_model_names)
         frames = 1 if chunk_id == 0 else BODY_FRAMES
         height, width = grid
         head_dim = pipe.dit.patch_embed[0].out_features // pipe.dit.num_heads
@@ -190,6 +193,8 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
         audio = torch.cat((dac, speech), dim=-1)
 
         # Reference
+        segment = next((s for s in reference_segments if s["start"] <= prompt_time < s["end"]), None)
+        reference_latents = segment["latents"] if segment else ()
         ref_grids = [tuple(ref.shape[2:]) for ref in reference_latents]
         ref_tensors = [ref[0, :, 0].flatten(1).T.to(noise.device, pipe.torch_dtype) for ref in reference_latents]
         ref_rope = video_rotary(ref_grids, 0, head_dim, noise.device, mode="exp2", pinned=True) if ref_grids else None
@@ -216,11 +221,11 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
 class ViduS3AvatarUnit_MoEConditioner(PipelineUnit):
     def __init__(self):
         super().__init__(
-            input_params=("chunk_id", "noise", "grid", "captions", "audio_ref", "speech_cond", "reference_latents", "head_latent"),
+            input_params=("chunk_id", "noise", "grid", "captions", "audio_ref", "speech_cond", "reference_segments", "head_latent"),
             output_params=("chunk_video", "prompt", "audio", "refs"),
         )
 
-    def process(self, pipe, chunk_id, noise, grid, captions, audio_ref, speech_cond, reference_latents, head_latent):
+    def process(self, pipe, chunk_id, noise, grid, captions, audio_ref, speech_cond, reference_segments, head_latent):
         if not isinstance(pipe.dit, ViduS3AvatarMoEDiT):
             return {}
         frames = 1 if chunk_id == 0 else BODY_FRAMES
@@ -235,8 +240,10 @@ class ViduS3AvatarUnit_MoEConditioner(PipelineUnit):
                 .reshape(1, frames, height, width, 48).permute(0, 4, 1, 2, 3)
 
         # Conditions
-        refs = tuple(ref.to(pipe.torch_dtype) for ref in reference_latents)
         prompt_time = max(0, chunk_id - 1) * 0.5
+        segment = next((s for s in reference_segments if s["start"] <= prompt_time < s["end"]), None)
+        reference_latents = segment["latents"] if segment else ()
+        refs = tuple(ref.to(pipe.torch_dtype) for ref in reference_latents)
         prompt = captions[max((i for i, seg in enumerate(captions) if seg["start"] <= prompt_time), default=0)]["hidden"]
         audio = torch.cat(slice_audio_chunk(audio_ref, speech_cond, chunk_id), dim=1)
         return {"chunk_video": video, "prompt": prompt, "audio": audio, "refs": refs}
@@ -247,9 +254,11 @@ class ViduS3AvatarUnit_RefinerConditioner(PipelineUnit):
         super().__init__(
             input_params=("refiner_index", "audio_ref", "latents", "hr_reference", "last_frame"),
             output_params=("window_in", "audio", "first", "start", "reference"),
+            onload_model_names=("refiner_dit", "light_vae", "vae"),
         )
 
     def process(self, pipe, refiner_index, audio_ref, latents, hr_reference, last_frame):
+        pipe.load_models_to_device(self.onload_model_names)
         windows = [torch.cat(latents[:2], dim=2), *latents[2:]]
         window = windows[refiner_index]
         first = pipe.refiner_dit.previous_lr is None
@@ -342,9 +351,10 @@ class ViduS3AvatarUnit_PromptEmbedder(PipelineUnit):
 
 class ViduS3AvatarUnit_InputImageEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("first_frame", "reference_images", "height", "width"),
-                         output_params=("head_latent", "hr_reference", "reference_latents"),
-                         onload_model_names=("vae",))
+        super().__init__(
+            input_params=("first_frame", "references", "reference_time_ranges", "height", "width", "duration"),
+            output_params=("head_latent", "hr_reference", "reference_segments"),
+            onload_model_names=("vae",))
 
     @staticmethod
     def load_image_tensor(pipe, image, height, width, resample=Image.BICUBIC):
@@ -359,27 +369,32 @@ class ViduS3AvatarUnit_InputImageEmbedder(PipelineUnit):
         tensor = pipe.preprocess_image(image, torch_dtype=torch.float32, device=pipe.device)
         return tensor.unsqueeze(2)
 
-    @staticmethod
-    def reference_resolution(area, width, height):
-        scale = math.sqrt(area / (width * height))
-        return max(1, round(height * scale / 16)) * 16, max(1, round(width * scale / 16)) * 16
-
-    def process(self, pipe, first_frame, reference_images, height, width):
+    def process(self, pipe, first_frame, references, reference_time_ranges, height, width, duration):
         pipe.load_models_to_device(self.onload_model_names)
         pixels = self.load_image_tensor(pipe, first_frame, height, width)
         hr_pixels = self.load_image_tensor(pipe, first_frame, 2 * height, 2 * width)
-        out = {"head_latent": pipe.vae.encode([pixels[0].to(dtype=torch.bfloat16)], device=pipe.device),
-               "hr_reference": pipe.vae.encode([hr_pixels[0].to(dtype=torch.bfloat16)], device=pipe.device)}
-        refs = reference_images or ()
-        if len(refs) > 3:
-            raise ValueError("Avatar supports up to three reference images")
-        ref_latents = []
-        for r in refs:
-            rw, rh = r.size
-            r_height, r_width = self.reference_resolution(height * width, rw, rh)
-            ref_latents.append(pipe.vae.encode([self.load_image_tensor(pipe, r, r_height, r_width)[0].to(dtype=torch.bfloat16)], device=pipe.device))
-        out["reference_latents"] = tuple(ref_latents)
-        return out
+        head_latent = pipe.vae.encode([pixels[0].to(dtype=pipe.torch_dtype)], device=pipe.device)
+        hr_reference = pipe.vae.encode([hr_pixels[0].to(dtype=pipe.torch_dtype)], device=pipe.device)
+        references = references or []
+        if reference_time_ranges is None:
+            reference_time_ranges = [[0, duration]] if len(references) == 1 else []
+        if len(references) != len(reference_time_ranges):
+            raise ValueError("references and reference_time_ranges must have the same length")
+        segments = []
+        for images, (start, end) in zip(references, reference_time_ranges):
+            if start >= duration:
+                continue
+            if len(images) > 3:
+                raise ValueError("Avatar supports up to three reference images per segment")
+            latents = []
+            for image in images:
+                scale = math.sqrt(height * width / (image.width * image.height))
+                size = (max(1, round(image.height * scale / 16)) * 16, max(1, round(image.width * scale / 16)) * 16)
+                pixels = self.load_image_tensor(pipe, image, *size)[0].to(dtype=pipe.torch_dtype)
+                latents.append(pipe.vae.encode([pixels], device=pipe.device))
+            segments.append({"start": start, "end": min(end, duration), "latents": tuple(latents)})
+        reference_segments = sorted(segments, key=lambda s: s["start"])
+        return {"head_latent": head_latent, "hr_reference": hr_reference, "reference_segments": reference_segments}
 
 
 class ViduS3AvatarUnit_InputAudioEmbedder(PipelineUnit):

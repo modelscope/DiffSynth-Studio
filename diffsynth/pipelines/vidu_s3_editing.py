@@ -137,9 +137,11 @@ class ViduS3EditingUnit_Conditioner(PipelineUnit):
         super().__init__(
             input_params=("chunk_id", "noise", "grid", "source_latent", "reference_latents", "captions"),
             output_params=("chunk_video", "source_frame"),
+            onload_model_names=("dit",),
         )
 
     def process(self, pipe, chunk_id, noise, grid, source_latent, reference_latents, captions):
+        pipe.load_models_to_device(self.onload_model_names)
         height, width = grid
 
         # Static conditions
@@ -159,9 +161,11 @@ class ViduS3EditingUnit_RefinerConditioner(PipelineUnit):
         super().__init__(
             input_params=("refiner_index", "reference", "last_frame", "latents"),
             output_params=("reference", "window_in", "first", "start"),
+            onload_model_names=("refiner_dit", "light_vae", "vae"),
         )
 
     def process(self, pipe, refiner_index, reference, last_frame, latents):
+        pipe.load_models_to_device(self.onload_model_names)
         window = latents[refiner_index]
         first = pipe.refiner_dit.previous_lr is None
 
