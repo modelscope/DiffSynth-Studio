@@ -40,6 +40,11 @@ class ViduS3EditingPipeline(BasePipeline):
         ]
         self.backbone_units = [ViduS3EditingUnit_Conditioner()]
         self.refiner_units = [ViduS3EditingUnit_RefinerConditioner()]
+        self.refine_units = [
+            ViduS3EditingUnit_ShapeChecker(),
+            ViduS3EditingUnit_InputVideoEmbedder(),
+            ViduS3EditingUnit_NoiseInitializer(),
+        ]
         self.model_fn = model_fn_vidu_s3_editing
         self.model_fn_refiner = model_fn_vidu_s3_editing_refiner
         self.compilable_models = ["dit", "refiner_dit"]
@@ -91,6 +96,21 @@ class ViduS3EditingPipeline(BasePipeline):
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
         latents = self.denoise_backbone(inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd)
         frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
+        return self.vae_output_to_video(frames, pattern="T C H W")
+
+    @torch.no_grad()
+    def refine_video(self, video, height=512, width=512, seed=42, rand_device="cpu", progress_bar_cmd=tqdm):
+        """Upsample a video 2x with the refiner only, skipping the backbone.
+
+        height/width are the input (LR) resolution; the output is 2x.
+        """
+        inputs = {"video": video, "height": height, "width": width, "seed": seed,
+                  "rand_device": rand_device, "tiled": True, "cfg_scale": 1.0}
+        for unit in self.refine_units:
+            inputs, _, _ = self.unit_runner(unit, self, inputs, {}, {})
+        source = inputs["source_latent"]
+        latents = [source[:, :, i:i + 1].contiguous() for i in range(source.shape[2])]
+        frames = self.refine_and_decode(inputs, latents, progress_bar_cmd)
         return self.vae_output_to_video(frames, pattern="T C H W")
 
     def denoise_backbone(self, inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd):
@@ -204,14 +224,15 @@ class ViduS3EditingUnit_PromptEmbedder(PipelineUnit):
 
 class ViduS3EditingUnit_InputVideoEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("video", "height", "width", "num_frames"),
+        super().__init__(input_params=("video", "height", "width", "num_frames", "tiled"),
                          output_params=("source_latent",), onload_model_names=("vae",))
 
-    def process(self, pipe, video, height, width, num_frames):
+    def process(self, pipe, video, height, width, num_frames, tiled=None):
         pipe.load_models_to_device(self.onload_model_names)
         frames = [frame.convert("RGB").resize((width, height), Image.BICUBIC) for frame in video[:num_frames]]
         pixels = pipe.preprocess_video(frames, torch_dtype=torch.float32, device=pipe.device)
-        return {"source_latent": pipe.vae.encode([pixels[0].to(dtype=torch.bfloat16)], device=pipe.device)}
+        latent = pipe.vae.encode([pixels[0].to(dtype=torch.bfloat16)], device=pipe.device, tiled=bool(tiled))
+        return {"source_latent": latent.to(pipe.device) if tiled else latent}
 
 
 class ViduS3EditingUnit_ReferenceEmbedder(PipelineUnit):

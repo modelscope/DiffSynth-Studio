@@ -55,6 +55,13 @@ class ViduS3AvatarPipeline(BasePipeline):
         ]
         self.backbone_units = [ViduS3AvatarUnit_MoEConditioner(), ViduS3AvatarUnit_DenseConditioner()]
         self.refiner_units = [ViduS3AvatarUnit_RefinerConditioner()]
+        self.refine_units = [
+            ViduS3AvatarUnit_ShapeChecker(),
+            ViduS3AvatarUnit_RefineVideoEmbedder(),
+            ViduS3AvatarUnit_InputImageEmbedder(),
+            ViduS3AvatarUnit_InputAudioEmbedder(),
+            ViduS3AvatarUnit_NoiseInitializer(),
+        ]
         self.model_fn = model_fn_vidu_s3
         self.model_fn_refiner = model_fn_vidu_s3_refiner
         self.compilable_models = ["dit", "refiner_dit"]
@@ -113,6 +120,37 @@ class ViduS3AvatarPipeline(BasePipeline):
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
         latents = self.denoise_backbone(inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd)
         frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
+        return self.vae_output_to_video(frames, pattern="T C H W")
+
+    @torch.no_grad()
+    def refine_video(
+        self,
+        video,
+        height=512,
+        width=512,
+        first_frame=None,
+        audio=None,
+        seed=42,
+        rand_device="cpu",
+        progress_bar_cmd=tqdm,
+    ):
+        """Upsample a video 2x with the refiner only, skipping the backbone.
+
+        height/width are the input (LR) resolution; the output is 2x.
+        first_frame anchors the first refined window; when None every frame,
+        including the first, is refined.
+        """
+        num_frames = 1 + ((len(video) - 1) // 12) * 12
+        duration = (num_frames - 1) / 24
+        if audio is None:
+            audio = torch.zeros(1, 2, round(duration * AUDIO_SAMPLE_RATE))
+        inputs = {"video": video, "first_frame": first_frame,
+                  "references": None, "reference_time_ranges": None, "audio": audio,
+                  "duration": duration, "height": height, "width": width, "seed": seed,
+                  "rand_device": rand_device, "cfg_scale": 1.0}
+        for unit in self.refine_units:
+            inputs, _, _ = self.unit_runner(unit, self, inputs, {}, {})
+        frames = self.refine_and_decode(inputs, inputs["latents"], progress_bar_cmd)
         return self.vae_output_to_video(frames, pattern="T C H W")
 
     def denoise_backbone(self, inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd):
@@ -371,6 +409,8 @@ class ViduS3AvatarUnit_InputImageEmbedder(PipelineUnit):
 
     def process(self, pipe, first_frame, references, reference_time_ranges, height, width, duration):
         pipe.load_models_to_device(self.onload_model_names)
+        if first_frame is None:
+            return {"head_latent": None, "hr_reference": None, "reference_segments": []}
         pixels = self.load_image_tensor(pipe, first_frame, height, width)
         hr_pixels = self.load_image_tensor(pipe, first_frame, 2 * height, 2 * width)
         head_latent = pipe.vae.encode([pixels[0].to(dtype=pipe.torch_dtype)], device=pipe.device)
@@ -395,6 +435,22 @@ class ViduS3AvatarUnit_InputImageEmbedder(PipelineUnit):
             segments.append({"start": start, "end": min(end, duration), "latents": tuple(latents)})
         reference_segments = sorted(segments, key=lambda s: s["start"])
         return {"head_latent": head_latent, "hr_reference": hr_reference, "reference_segments": reference_segments}
+
+
+class ViduS3AvatarUnit_RefineVideoEmbedder(PipelineUnit):
+    def __init__(self):
+        super().__init__(input_params=("video", "height", "width"), output_params=("latents",),
+                         onload_model_names=("vae",))
+
+    def process(self, pipe, video, height, width):
+        pipe.load_models_to_device(self.onload_model_names)
+        num_frames = 1 + ((len(video) - 1) // 12) * 12
+        _, _, num_frames = pipe.check_resize_height_width(height, width, num_frames)
+        frames = [f.convert("RGB").resize((width, height), Image.BICUBIC) for f in video[:num_frames]]
+        pixels = pipe.preprocess_video(frames, torch_dtype=torch.float32, device=pipe.device)
+        latent = pipe.vae.encode([pixels[0].to(dtype=pipe.torch_dtype)], device=pipe.device, tiled=True).to(pipe.device)
+        latents = [latent[:, :, :1]] + [latent[:, :, 1 + 3 * i:4 + 3 * i].contiguous() for i in range((latent.shape[2] - 1) // 3)]
+        return {"latents": latents}
 
 
 class ViduS3AvatarUnit_InputAudioEmbedder(PipelineUnit):
@@ -493,7 +549,8 @@ def model_fn_vidu_s3(
 def model_fn_vidu_s3_refiner(refiner, window_in, reference, audio, start, first, refiner_noise, **kwargs):
     # Upscale and restore the reference frame
     state = refiner.upscaler(window_in)
-    state[:, :, :1] = reference.to(window_in.device, state.dtype)
+    if reference is not None:
+        state[:, :, :1] = reference.to(window_in.device, state.dtype)
     new = state[:, :, 1:]
 
     # Re-noise every new frame to t=0.5

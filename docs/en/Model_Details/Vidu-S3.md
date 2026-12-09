@@ -202,6 +202,30 @@ Parameters:
 
 Editing has no audio branch; its output is silent video — mux the source audio separately if needed.
 
+### Video Refinement (`refine_video`)
+
+Both pipelines expose `refine_video`: skip the backbone and use only the refiner to refine/upsample an input video 2x. Suitable for video enhancement and perceptual super-resolution.
+
+```python
+# Editing: purely visual conditioning, no extra inputs; recommended for generic video super-resolution
+images = pipe.refine_video(video, height=1168, width=784, seed=42)  # input 784x1168 -> output 1568x2336
+
+# Avatar: audio-conditioned, for refining audio-aligned digital-human videos
+images = pipe.refine_video(video, height=688, width=384, audio=audio, seed=42)
+```
+
+Parameters:
+
+* `video`: list of PIL images. Frame count is truncated down: Editing to `4k+1`, Avatar to `12k+1` (1 head latent frame + 3 latent frames per body chunk).
+* `height` / `width`: **input (LR) resolution**, rounded to multiples of 16; **the output is always 2x**. For native-resolution super-resolution of a source video, pass the source resolution (rounded to multiples of 16).
+* `first_frame` (Avatar only): clean HR anchor for the first refined window; **default `None` means no anchor — every frame, including the first, is refined and upsampled**; when provided, the first window is anchored by its 2x encoding.
+* `audio` (Avatar only): driving audio `[1, C, T]` at 48kHz; `None` fills zero audio (silent refinement). The Avatar refiner uses audio to refine the mouth region; prefer the Editing pipeline for generic video super-resolution.
+* `seed` / `rand_device` / `progress_bar_cmd`: same as `__call__`.
+
+Notes:
+
+* Only the refiner + LightVAE + Wan VAE need to be loaded (Avatar additionally audio_vae + wav2vec); no backbone or text encoder.
+
 ### Quantization and VRAM Notes
 
 * Mini INT8 and Refiner INT8 load through the custom `vidu_w8a8_int8` backend, with mixed group sizes (fc1=128, fc2=64).

@@ -202,6 +202,30 @@ write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu
 
 Editing 无音频分支，输出为无声视频——如需声音请自行混入源音频。
 
+### 视频精修（`refine_video`）
+
+两个 pipeline 均提供 `refine_video`：跳过 backbone，仅用 refiner 对输入视频做 2× 生成式精修/超分。适合视频增强与超分观感提升。
+
+```python
+# Editing：纯视觉条件、无额外输入，通用视频超分推荐
+images = pipe.refine_video(video, height=1168, width=784, seed=42)  # 输入 784×1168 → 输出 1568×2336
+
+# Avatar：带音频条件，适合音画对齐的数字人视频精修
+images = pipe.refine_video(video, height=688, width=384, audio=audio, seed=42)
+```
+
+输入参数：
+
+* `video`: PIL 图像列表。帧数向下截断：Editing 为 `4k+1`，Avatar 为 `12k+1`（head 1 latent 帧 + 每 body chunk 3 latent 帧）。
+* `height` / `width`: **输入（LR）分辨率**，取整到 16 的倍数；**输出恒为其 2×**。对源视频做原生分辨率超分时直接传源分辨率（取 16 倍数）。
+* `first_frame`（仅 Avatar）: 首精修窗的干净 HR 锚帧；**默认 `None` 表示不设锚，整段视频（含首帧）全部精修上采样**；传入时首窗以该帧 2× 编码锚定。
+* `audio`（仅 Avatar）: 驱动音频 `[1, C, T]` @48kHz；`None` 时补零音频（静音精修）。Avatar refiner 用音频精修口型区域，通用视频超分建议改用 Editing pipeline。
+* `seed` / `rand_device` / `progress_bar_cmd`: 同 `__call__`。
+
+说明：
+
+* 只需加载 refiner + LightVAE + Wan VAE（Avatar 另加 audio_vae + wav2vec），不需要 backbone 与 text encoder。
+
 ### 量化与显存说明
 
 * Mini INT8 与 Refiner INT8 通过自定义量化后端 `vidu_w8a8_int8` 加载，采用混合 group size（fc1=128、fc2=64）。
