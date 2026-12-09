@@ -605,3 +605,57 @@ class ViduS3EditingDiT(nn.Module):
             if len(self.history) > self.sink_chunks + self.window_chunks:
                 self.history = self.history[:self.sink_chunks] + self.history[-self.window_chunks:]
         return self.final_layer(video, step).float().reshape(frames, height, width, -1).permute(3, 0, 1, 2).unsqueeze(0)
+
+
+class ViduS3AvatarDiTPruned(ViduS3AvatarDiT):
+    """ViduS3AvatarDiT with precomputed timestep modulation.
+
+    The AdaLN projections and timestep embedder are replaced by modulation tables
+    fixed to the 3-step sampling schedule, removing ~25% of the weights with identical outputs.
+    """
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        hidden, layers = self.patch_embed[0].out_features, len(self.vidu_blocks)
+        for block in self.vidu_blocks:
+            del block.x_adamod, block.a_adamod, block.c_adamod
+        del self.final_layer.adaln_modulation
+        del self.timestep_embed
+        self.x_modulation_table = nn.Parameter(torch.empty(layers, 4, 4, hidden, dtype=torch.bfloat16), requires_grad=False)
+        self.a_modulation_table = nn.Parameter(torch.empty(layers, 4, hidden, dtype=torch.bfloat16), requires_grad=False)
+        self.c_modulation_table = nn.Parameter(torch.empty(layers, 4, hidden, dtype=torch.bfloat16), requires_grad=False)
+        self.final_scale_table = nn.Parameter(torch.empty(4, hidden, dtype=torch.bfloat16), requires_grad=False)
+
+    def precompute(self, timesteps, device, dtype):
+        if self._adaln_precomputed:
+            return
+        for i, block in enumerate(self.vidu_blocks):
+            block.register_buffer("x_modulation", self.x_modulation_table[i].to(device), persistent=False)
+            block.register_buffer("a_modulation", self.a_modulation_table[i].to(device), persistent=False)
+            block.register_buffer("c_modulation", self.c_modulation_table[i].to(device), persistent=False)
+        self.final_layer.register_buffer("scale", self.final_scale_table.to(device), persistent=False)
+        self._adaln_precomputed = True
+
+
+class ViduS3EditingDiTPruned(ViduS3EditingDiT):
+    """ViduS3EditingDiT with precomputed timestep modulation for the 2-step schedule."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        hidden, layers = self.patch_embed[0].out_features, len(self.vidu_blocks)
+        for block in self.vidu_blocks:
+            del block.x_adamod, block.c_adamod
+        del self.final_layer.adaln_modulation
+        del self.timestep_embed
+        self.x_modulation_table = nn.Parameter(torch.empty(layers, 3, 4, hidden, dtype=torch.bfloat16), requires_grad=False)
+        self.c_modulation_table = nn.Parameter(torch.empty(layers, 4, hidden, dtype=torch.bfloat16), requires_grad=False)
+        self.final_scale_table = nn.Parameter(torch.empty(3, hidden, dtype=torch.bfloat16), requires_grad=False)
+
+    def precompute(self, timesteps, device, dtype):
+        if self._adaln_precomputed:
+            return
+        for i, block in enumerate(self.vidu_blocks):
+            block.register_buffer("x_modulation", self.x_modulation_table[i].to(device), persistent=False)
+            block.register_buffer("c_modulation", self.c_modulation_table[i].to(device), persistent=False)
+        self.final_layer.register_buffer("scale", self.final_scale_table.to(device), persistent=False)
+        self._adaln_precomputed = True

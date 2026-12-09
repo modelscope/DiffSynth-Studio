@@ -2097,6 +2097,33 @@ vidu_s3_series = [
         "model_class": "diffsynth.models.vidu_s3_dit.ViduS3EditingDiT",
     },
     {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/avatar_mini_bf16_pruned.safetensors")
+        "model_hash": "75acc6fec3deb2418e1f2022952d550b",
+        "model_name": "vidu_s3_dit",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3AvatarDiTPruned",
+    },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/editing_mini_bf16_pruned.safetensors")
+        "model_hash": "208ad8107f33993b059eea5a7f9a4f39",
+        "model_name": "vidu_s3_dit",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3EditingDiTPruned",
+    },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/refiner_avatar_int8_pruned.safetensors")
+        "model_hash": "13ad1a6b30226ff45255934c925e7eaa",
+        "model_name": "vidu_s3_refiner",
+        "model_class": "diffsynth.models.vidu_s3_refiner.ViduS3RefinerPruned",
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
+    },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/refiner_editing_int8_pruned.safetensors")
+        "model_hash": "396a1dbf6fdc589f1dc9974fb7dcf887",
+        "model_name": "vidu_s3_refiner",
+        "model_class": "diffsynth.models.vidu_s3_refiner.ViduS3RefinerPruned",
+        "extra_kwargs": {"task": "editing", "dac_channels": 0, "rope_interpolate_factor": 1.0},
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
+    },
+    {
         # Example: ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="model-*.safetensors")
         "model_hash": "b10a98b8d657d284067e499dc6d306f2",
         "model_name": "vidu_s3_text_encoder",

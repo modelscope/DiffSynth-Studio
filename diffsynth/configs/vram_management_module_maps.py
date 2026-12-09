@@ -698,6 +698,16 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
         "torch.nn.Embedding": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "diffsynth.models.vidu_s3_dit.RMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
     },
+    "diffsynth.models.vidu_s3_dit.ViduS3AvatarDiTPruned": {
+        "torch.nn.Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedLinear",
+        "torch.nn.Embedding": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.vidu_s3_dit.RMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_dit.ViduS3EditingDiTPruned": {
+        "torch.nn.Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedLinear",
+        "torch.nn.Embedding": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.vidu_s3_dit.RMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+    },
     "diffsynth.models.vidu_s3_moe_dit.ViduS3AvatarMoEDiT": {
         "diffsynth.models.vidu_s3_moe_dit.Router": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "diffsynth.models.vidu_s3_moe_dit.GroupedBF16Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
@@ -713,6 +723,14 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
         "diffsynth.models.vidu_s3_moe_dit.RMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
     },
     "diffsynth.models.vidu_s3_refiner.ViduS3Refiner": {
+        "diffsynth.models.vidu_s3_refiner.LatentUpscaler": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "torch.nn.Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedLinear",
+        "torch.nn.Conv3d": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "torch.nn.Conv2d": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "torch.nn.GroupNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.vidu_s3_refiner.RMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_refiner.ViduS3RefinerPruned": {
         "diffsynth.models.vidu_s3_refiner.LatentUpscaler": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "torch.nn.Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedLinear",
         "torch.nn.Conv3d": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",

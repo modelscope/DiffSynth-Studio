@@ -332,3 +332,41 @@ class ViduS3Refiner(nn.Module):
     def reset(self):
         self.previous_lr = self.dac_tail = None
         self.next_start = 0
+
+
+class ViduS3RefinerPruned(DtypeGuardMixin, ViduS3Refiner):
+    """ViduS3Refiner with precomputed timestep modulation.
+
+    Tables stay fp32 to match the refiner's fp32 modulation path.
+    """
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        hidden, layers = self.patch_embed[0].out_features, len(self.vidu_blocks)
+        for block in self.vidu_blocks:
+            del block.x_adamod
+            if block.a_adamod is not None:
+                del block.a_adamod
+        del self.final_layer.adaln_modulation
+        del self.timestep_embed
+        self.x_modulation_table = nn.Parameter(torch.empty(layers, 2, 4, hidden, dtype=torch.float32), requires_grad=False)
+        if self.task == "avatar":
+            self.a_modulation_table = nn.Parameter(torch.empty(layers, 4, hidden, dtype=torch.float32), requires_grad=False)
+        self.final_scale_table = nn.Parameter(torch.empty(2, hidden, dtype=torch.float32), requires_grad=False)
+
+    @property
+    def dtype_guarded_tensor_names(self):
+        names = ["x_modulation_table", "final_scale_table"]
+        if self.task == "avatar":
+            names.append("a_modulation_table")
+        return tuple(names)
+
+    def ensure_precomputed(self, device):
+        if self._adaln_precomputed:
+            return
+        for i, block in enumerate(self.vidu_blocks):
+            block.register_buffer("x_modulation", self.x_modulation_table[i].to(device), persistent=False)
+            if self.task == "avatar":
+                block.register_buffer("a_modulation", self.a_modulation_table[i].to(device), persistent=False)
+        self.final_layer.register_buffer("scale", self.final_scale_table.to(device), persistent=False)
+        self._adaln_precomputed = True
