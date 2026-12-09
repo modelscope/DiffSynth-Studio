@@ -2031,47 +2031,42 @@ vidu_s3_series = [
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-mini/backbone/quantized/model-*.safetensors")
         "model_hash": "546174e7cf29b5d23b0b4823c7746037",
         "model_name": "vidu_s3_dit",
-        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
-        "extra_kwargs": {},
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3AvatarDiT",
         "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
     },
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-mini/backbone/quantized/model-*.safetensors")
         "model_hash": "f519985400a4dc1c97431d9a0709bbba",
         "model_name": "vidu_s3_dit",
-        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
-        "extra_kwargs": {"task": "editing", "reference_embeddings": 0},
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3EditingDiT",
         "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w8a8_int8", "target_modules": ["linear_fc1"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 128}}, {"method": "vidu_w8a8_int8", "target_modules": ["linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "exclude_modules": ["c_mlp"], "backend_config_kwargs": {"group_size": 64}}]},
     },
     {
         # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="avatar-pro/bf16/model-*.safetensors")
         "model_hash": "55358f6b69e253d3f0e82e03daab23bb",
         "model_name": "vidu_s3_moe_dit",
-        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
+        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3AvatarMoEDiT",
         "load_checkpoint_dtype": True,
     },
     {
         # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="avatar-pro/quantized/model-*.safetensors")
         "model_hash": "e66d5d697e828395c40026252a3b8c2c",
         "model_name": "vidu_s3_moe_dit",
-        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
-        "extra_kwargs": {"task": "avatar"},
+        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3AvatarMoEDiT",
         "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w4a8", "target_modules": ["x_qkv", "x_proj", "c_qkv", "c_proj", "a_qkv", "a_proj", "linear_fc1", "linear_fc2"]}]},
     },
     {
         # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="editing-pro/bf16/model-*.safetensors")
         "model_hash": "d49d25d734e267968a2ddda6dd8a539f",
         "model_name": "vidu_s3_moe_dit",
-        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
-        "extra_kwargs": {"task": "editing", "reference_embeddings": 0, "dac_channels": 0, "speech_channels": 0, "rope_interpolate_factor": 1.0},
+        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3EditingMoEDiT",
         "load_checkpoint_dtype": True,
     },
     {
         # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="editing-pro/quantized/model-*.safetensors")
         "model_hash": "ef4245c42f9ae0f5509cfbe4c0cc80a8",
         "model_name": "vidu_s3_moe_dit",
-        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT",
-        "extra_kwargs": {"task": "editing", "reference_embeddings": 0, "dac_channels": 0, "speech_channels": 0, "rope_interpolate_factor": 1.0},
+        "model_class": "diffsynth.models.vidu_s3_moe_dit.ViduS3EditingMoEDiT",
         "quant_config": {"load_prequantized": True, "configs": [{"method": "vidu_w4a8", "target_modules": ["x_qkv", "x_proj", "c_qkv", "c_proj", "a_qkv", "a_proj", "linear_fc1", "linear_fc2"]}]},
     },
     {
@@ -2093,14 +2088,13 @@ vidu_s3_series = [
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="avatar-mini/backbone/bf16/model-*.safetensors")
         "model_hash": "53049d5a6dd578fb85a0baee504d92ba",
         "model_name": "vidu_s3_dit",
-        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3AvatarDiT",
     },
     {
         # Example: ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="editing-mini/backbone/bf16/model-*.safetensors")
         "model_hash": "eed1ab0808ea5d1cdf87ec8eb999b81d",
         "model_name": "vidu_s3_dit",
-        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3DiT",
-        "extra_kwargs": {"task": "editing", "reference_embeddings": 0},
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3EditingDiT",
     },
     {
         # Example: ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="model-*.safetensors")

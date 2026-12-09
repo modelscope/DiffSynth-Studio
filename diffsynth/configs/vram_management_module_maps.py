@@ -688,12 +688,24 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
         "diffsynth.models.magi2_preview_dit.CoreMultiHeadMoE": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "diffsynth.models.magi2_preview_dit.ElementWiseFourierEmbed": "diffsynth.core.vram.layer_fast.FastAutoWrappedNonRecurseModule",
     },
-    "diffsynth.models.vidu_s3_dit.ViduS3DiT": {
+    "diffsynth.models.vidu_s3_dit.ViduS3AvatarDiT": {
         "torch.nn.Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedLinear",
         "torch.nn.Embedding": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "diffsynth.models.vidu_s3_dit.RMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
     },
-    "diffsynth.models.vidu_s3_moe_dit.ViduS3MoEDiT": {
+    "diffsynth.models.vidu_s3_dit.ViduS3EditingDiT": {
+        "torch.nn.Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedLinear",
+        "torch.nn.Embedding": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.vidu_s3_dit.RMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_moe_dit.ViduS3AvatarMoEDiT": {
+        "diffsynth.models.vidu_s3_moe_dit.Router": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.vidu_s3_moe_dit.GroupedBF16Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "torch.nn.Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedLinear",
+        "torch.nn.Embedding": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.vidu_s3_moe_dit.RMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+    },
+    "diffsynth.models.vidu_s3_moe_dit.ViduS3EditingMoEDiT": {
         "diffsynth.models.vidu_s3_moe_dit.Router": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "diffsynth.models.vidu_s3_moe_dit.GroupedBF16Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "torch.nn.Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedLinear",
