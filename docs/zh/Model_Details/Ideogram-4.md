@@ -2,6 +2,8 @@
 
 Ideogram 4 是由 Ideogram 开源的图像生成模型。DiffSynth-Studio 支持 FP8 量化版本和 BF16 重打包版本的推理、低显存推理，以及全量训练和 LoRA 训练。
 
+> 图像编辑模型 [Ideogram 4.6](Ideogram-4.6.md) 是独立的新模型，拥有独立的 Pipeline 与文档。
+
 ## 安装
 
 在使用本项目进行模型推理和训练前，请先安装 DiffSynth-Studio。

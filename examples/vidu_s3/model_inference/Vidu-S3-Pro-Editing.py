@@ -1,5 +1,6 @@
 import os
 os.environ["DIFFSYNTH_ATTENTION_IMPLEMENTATION"] = "sage_attention_8bit"
+os.environ["DIFFSYNTH_PREFETCH_DEPTH"] = "1"  # Prefetch one layer of weights ahead.
 
 import torch
 from diffsynth.utils.data import VideoData
@@ -20,7 +21,7 @@ vram_config = {
 }
 pipe = ViduS3EditingPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
-    vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 20,
+    vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 20,  # lower this value if oom occurs
     model_configs=[
         ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="editing-pro/bf16/model-*.safetensors", **vram_config),
         ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/editing/quantized/model-*.safetensors", **vram_config),
@@ -44,3 +45,8 @@ reference_images = [
 ]
 images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42)
 write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Pro-Editing.mp4", fps=24)
+
+# Enable KV-Cache compression to reduce memory.
+images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42,
+              kv_compress_config=[{"method": "entropack", "target_bpp": 4.0}])
+write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Pro-Editing-EntroPack.mp4", fps=24)

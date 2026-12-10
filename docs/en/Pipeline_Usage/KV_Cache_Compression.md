@@ -7,7 +7,7 @@ take up a large amount of VRAM. DiffSynth-Studio provides a general context comp
 tensor is compressed when it is written into a cache and decompressed on demand when it is read,
 which greatly reduces the VRAM used by the context.
 
-> Context compression currently only supports the KV-Cache of Qwen-Image-2.1, Qwen-Image-2.1-Turbo and Wan-AI/Wan2.2-Animate-2-14B, and the ControlNet outputs of MiniMax-H3.
+> Context compression currently supports the KV-Cache of Qwen-Image-2.1, Qwen-Image-2.1-Turbo and Wan-AI/Wan2.2-Animate-2-14B, the ControlNet outputs of MiniMax-H3, and the rolling KV window of all four Vidu-S3 backbone DiTs (Avatar / Editing × Mini / Pro).
 
 ## Enabling Context Compression
 

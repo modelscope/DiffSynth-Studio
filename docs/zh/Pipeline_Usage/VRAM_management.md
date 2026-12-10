@@ -214,7 +214,7 @@ pinned 内存常驻、不可换出，会占用相应的 host 内存。Disk Offlo
 
 启用流式 offload（动态显存管理或 Disk Offload）时，框架可以在后台线程提前把后续模块的权重拷贝到 GPU，与当前模块的计算重叠，从而隐藏权重搬运耗时。预取对 CPU Offload 与 Disk Offload 均生效，Disk Offload 的盘读也在后台线程完成。通过两个环境变量控制：
 
-* `DIFFSYNTH_PREFETCH_DEPTH`：预取深度（提前预取多少个模块），默认 `1`，设为 `0` 关闭。深度越大，在途副本越多，显存占用越高。
+* `DIFFSYNTH_PREFETCH_DEPTH`：预取深度（提前预取多少个模块），默认 `0`（关闭），设为正整数开启。深度越大，在途副本越多，显存占用越高。
 * `DIFFSYNTH_PREFETCH_MIN_BYTES`：参与预取的模块自有权重字节数下限，默认 `67108864`（64 MiB），更小的模块直接同步拷贝。
 
 详见[环境变量](./Environment_Variables.md)。

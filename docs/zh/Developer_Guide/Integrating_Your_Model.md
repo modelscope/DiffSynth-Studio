@@ -147,6 +147,23 @@ if hash_model_file(model_path) == model_hash:
 
 `diffsynth/configs/model_configs.py` 中的 `model_hash` 不是唯一存在的，同一模型文件中可能存在多个模型。对于这种情况，请使用多个模型 Config 分别加载每个模型，编写相应的 `state_dict_converter` 分离每个模型所需的参数。
 
+### 将模型 Config 写入模型文件（可选）
+
+除了在 `model_configs.py` 中注册，还可以把模型 Config 直接写进 safetensors 文件的 metadata，让模型文件自描述。加载时 `ModelPool` 会读取 metadata 中的 `diffsynth_model_config` 字段（JSON 字符串，字段与 `MODEL_CONFIGS` 条目一致，含 `model_hash`），若该 `model_hash` 尚未注册，则动态注册后按正常流程加载：
+
+```python
+import json
+from safetensors.torch import save_file
+from diffsynth.core.loader.file import hash_state_dict_keys
+
+config = {
+    "model_hash": hash_state_dict_keys(state_dict),
+    "model_name": "qwen_image_text_encoder",
+    "model_class": "diffsynth.models.qwen_image_text_encoder.QwenImageTextEncoder",
+}
+save_file(state_dict, model_path, metadata={"diffsynth_model_config": json.dumps(config)})
+```
+
 ## Step 4: 检验模型是否能被识别和加载
 
 模型接入之后，可通过以下代码验证模型是否能够被正确识别和加载，以下代码会试图将模型加载到内存中：

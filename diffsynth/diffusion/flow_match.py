@@ -5,7 +5,7 @@ from typing_extensions import Literal
 
 class FlowMatchScheduler():
 
-    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo", "HiUni", "Ming-Image", "MAGI-2", "Vidu-S3", "ACE-Music"] = "FLUX.1"):
+    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Ideogram4.6", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo", "HiUni", "Ming-Image", "MAGI-2", "Vidu-S3", "ACE-Music"] = "FLUX.1"):
         self.set_timesteps_fn = {
             "FLUX.1": FlowMatchScheduler.set_timesteps_flux,
             "Wan": FlowMatchScheduler.set_timesteps_wan,
@@ -20,6 +20,7 @@ class FlowMatchScheduler():
             "ACE-Step": FlowMatchScheduler.set_timesteps_ace_step,
             "HiDream-O1-Image": FlowMatchScheduler.set_timesteps_hidream_o1_image,
             "Ideogram4": FlowMatchScheduler.set_timesteps_ideogram4,
+            "Ideogram4.6": FlowMatchScheduler.set_timesteps_ideogram4_6,
             "Krea-2": FlowMatchScheduler.set_timesteps_krea2,
             "Boogu": FlowMatchScheduler.set_timesteps_boogu,
             "MiniMax-H3": FlowMatchScheduler.set_timesteps_minimax_h3,
@@ -331,10 +332,10 @@ class FlowMatchScheduler():
             return sigmas, timesteps
 
     @staticmethod
-    def set_timesteps_ideogram4(num_inference_steps=50, denoising_strength=1.0, image_resolution=(1024, 1024), mu=0.0, std=1.5):
+    def set_timesteps_ideogram4(num_inference_steps=50, denoising_strength=1.0, image_resolution=(1024, 1024), mu=0.0, std=1.5, alpha=0.5):
         num_pixels = image_resolution[0] * image_resolution[1]
         known_pixels = 512 * 512
-        mean = mu + 0.5 * math.log(num_pixels / known_pixels)
+        mean = mu + alpha * math.log(num_pixels / known_pixels)
         logsnr_min = -15.0
         logsnr_max = 18.0
         t_min = 1.0 / (1 + math.exp(0.5 * logsnr_max))
@@ -357,7 +358,11 @@ class FlowMatchScheduler():
         timesteps = sigmas[:-1]
         sigmas = (1 - sigmas)[:-1]
         return sigmas, timesteps
-    
+
+    @staticmethod
+    def set_timesteps_ideogram4_6(num_inference_steps=12, denoising_strength=1.0, image_resolution=(1024, 1024), mu=1.25, std=2.25, alpha=0.25):
+        return FlowMatchScheduler.set_timesteps_ideogram4(num_inference_steps, denoising_strength, image_resolution, mu, std, alpha)
+
     def set_timesteps_boogu(num_inference_steps=50, denoising_strength=1.0, sigmas=None):
         if sigmas is not None:
             sigmas = torch.tensor(sigmas, dtype=torch.float32)
