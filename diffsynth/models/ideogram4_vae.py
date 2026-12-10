@@ -72,3 +72,15 @@ def encode(vae, image, height, width, torch_dtype):
     latents = (latents.float() - latent_shift) / latent_scale
     latents = latents.to(torch_dtype)
     return latents
+
+def encode_reference(vae, image, height, width, torch_dtype):
+    # Reference images are packed with 4x4 latent patches, so a reference token holds 512 latent channels.
+    latents = vae._encode(image)[:, :32]
+    latent_shift, latent_scale = get_latent_norm(latents.device)
+    # The latent statistics repeat over a 2x2 latent grid, unfold them to the 4x4 reference patch.
+    latent_shift = latent_shift.view(2, 2, 32).repeat(2, 2, 1).flatten()
+    latent_scale = latent_scale.view(2, 2, 32).repeat(2, 2, 1).flatten()
+    latents = rearrange(latents, "B C (H P) (W Q) -> B (H W) (P Q C)", P=4, Q=4, H=height//32, W=width//32).to(torch.bfloat16)
+    latents = (latents.float() - latent_shift) / latent_scale
+    latents = latents.to(torch_dtype)
+    return latents

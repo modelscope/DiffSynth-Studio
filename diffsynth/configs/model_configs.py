@@ -1520,6 +1520,29 @@ ideogram4_series = [
         "model_class": "diffsynth.models.ideogram4_text_encoder.Ideogram4TextEncoder",
         "state_dict_converter": "diffsynth.utils.state_dict_converters.ideogram4_text_encoder.Ideogram4TextEncoderStateDictConverter",
     },
+    {
+        # Example: ModelConfig(model_id="ideogram-ai/Ideogram-4.6-dev", origin_file_pattern="transformer/diffusion_pytorch_model*.safetensors")
+        "model_hash": "3efecee800e2749fed35d0b1faf939c8",
+        "model_name": "ideogram4_6_dit",
+        "model_class": "diffsynth.models.ideogram4_6_dit.Ideogram4_6DiT",
+        "extra_kwargs": {"config": {"emb_dim": 4608, "num_layers": 34, "num_heads": 18, "intermediate_size": 12288, "adanln_dim": 512, "in_channels": 128, "ref_in_channels": 512, "llm_features_dim": 53248, "rope_theta": 5000000, "mrope_section": [24, 20, 20], "norm_eps": 1e-05}},
+    },
+    {
+        # Example: ModelConfig(model_id="ideogram-ai/Ideogram-4.6-dev-fp8", origin_file_pattern="transformer/diffusion_pytorch_model*.safetensors")
+        "model_hash": "f31560b50d7492c39f1c7e74fcd1b666",
+        "model_name": "ideogram4_6_dit",
+        "model_class": "diffsynth.models.ideogram4_6_dit.Ideogram4_6DiT",
+        "quant_config": {"method": "ideogram4_fp8", "load_prequantized": True},
+        "extra_kwargs": {"config": {"emb_dim": 4608, "num_layers": 34, "num_heads": 18, "intermediate_size": 12288, "adanln_dim": 512, "in_channels": 128, "ref_in_channels": 512, "llm_features_dim": 53248, "rope_theta": 5000000, "mrope_section": [24, 20, 20], "norm_eps": 1e-05}, "fused_attention": True},
+    },
+    {
+        # Example: ModelConfig(model_id="ideogram-ai/Ideogram-4.6-dev-nf4", origin_file_pattern="transformer/diffusion_pytorch_model*.safetensors")
+        "model_hash": "cdc93d7b32885177ad7ad953964f63bd",
+        "model_name": "ideogram4_6_dit",
+        "model_class": "diffsynth.models.ideogram4_6_dit.Ideogram4_6DiT",
+        "quant_config": {"method": "bitsandbytes_nf4", "load_prequantized": True, "backend_config_kwargs": {"compress_statistics": False}, "target_modules": ["attention.qkv", "attention.o", "feed_forward.w1", "feed_forward.w2", "feed_forward.w3", "input_proj", "ref_latent_proj", "llm_cond_proj", "adaln_proj", "t_embedding.mlp_in", "t_embedding.mlp_out", "final_layer.linear", "final_layer.adaln_modulation"]},
+        "extra_kwargs": {"config": {"emb_dim": 4608, "num_layers": 34, "num_heads": 18, "intermediate_size": 12288, "adanln_dim": 512, "in_channels": 128, "ref_in_channels": 512, "llm_features_dim": 53248, "rope_theta": 5000000, "mrope_section": [24, 20, 20], "norm_eps": 1e-05}, "fused_attention": True},
+    },
 ]
 
 krea2_series = [
