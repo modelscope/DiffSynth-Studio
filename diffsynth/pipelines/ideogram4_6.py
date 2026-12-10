@@ -67,6 +67,8 @@ class Ideogram4_6Pipeline(BasePipeline):
         self,
         # Prompt
         prompt: str = "",
+        negative_prompt: str = "",
+        cfg_scale: float = 1.0,
         # Edit image
         edit_image: Union[Image.Image, list[Image.Image]] = None,
         # Input image
@@ -86,8 +88,11 @@ class Ideogram4_6Pipeline(BasePipeline):
         inputs_posi = {
             "prompt": prompt,
         }
-        inputs_nega = {}
+        inputs_nega = {
+            "prompt": negative_prompt,
+        }
         inputs_shared = {
+            "cfg_scale": cfg_scale,
             "edit_image": edit_image,
             "input_image": input_image, "denoising_strength": denoising_strength,
             "height": height, "width": width,
@@ -103,7 +108,10 @@ class Ideogram4_6Pipeline(BasePipeline):
         models = {name: getattr(self, name) for name in self.in_iteration_models}
         for progress_id, timestep in enumerate(progress_bar_cmd(self.scheduler.timesteps)):
             timestep = timestep.unsqueeze(0).to(dtype=torch.float32, device=self.device)
-            noise_pred = self.model_fn(**models, **inputs_shared, timestep=timestep)
+            noise_pred = self.cfg_guided_model_fn(
+                self.model_fn, cfg_scale, inputs_shared, inputs_posi, inputs_nega,
+                **models, timestep=timestep
+            )
             inputs_shared["latents"] = self.step(self.scheduler, progress_id=progress_id, noise_pred=noise_pred, **inputs_shared)
 
         # Decode
@@ -136,7 +144,7 @@ class Ideogram4_6Unit_EditImageEmbedder(PipelineUnit):
     def __init__(self):
         super().__init__(
             input_params=("edit_image",),
-            output_params=("ref_latents", "ref_grids"),
+            output_params=("edit_latents", "edit_grids"),
             onload_model_names=("vae",)
         )
 
@@ -151,14 +159,14 @@ class Ideogram4_6Unit_EditImageEmbedder(PipelineUnit):
         if isinstance(edit_image, Image.Image):
             edit_image = [edit_image]
         pipe.load_models_to_device(self.onload_model_names)
-        ref_latents, ref_grids = [], []
+        edit_latents, edit_grids = [], []
         for image in edit_image:
             width, height = self.snap_size(image.size)
             image = image.convert("RGB").resize((width, height), Image.Resampling.BICUBIC)
             latents = encode_reference(pipe.vae, pipe.preprocess_image(image), height, width, pipe.torch_dtype)
-            ref_latents.append(latents[0])
-            ref_grids.append((height // self._PIXELS_PER_TOKEN, width // self._PIXELS_PER_TOKEN))
-        return {"ref_latents": torch.cat(ref_latents, dim=0), "ref_grids": ref_grids}
+            edit_latents.append(latents[0])
+            edit_grids.append((height // self._PIXELS_PER_TOKEN, width // self._PIXELS_PER_TOKEN))
+        return {"edit_latents": torch.cat(edit_latents, dim=0), "edit_grids": edit_grids}
 
 
 class Ideogram4_6Unit_PromptEmbedder(PipelineUnit):
@@ -185,17 +193,9 @@ class Ideogram4_6Unit_PromptEmbedder(PipelineUnit):
         position_ids = torch.cat(blocks, dim=0)
         return position_ids - int(position_ids.min()) + start_position
 
-    def process(self, pipe: "Ideogram4_6Pipeline", inputs_shared, inputs_posi, inputs_nega):
-        prompt = inputs_posi.get("prompt", "")
-        height = inputs_shared.get("height")
-        width = inputs_shared.get("width")
-        ref_latents = inputs_shared.get("ref_latents")
-        ref_grids = inputs_shared.get("ref_grids", [])
-
-        pipe.load_models_to_device(self.onload_model_names)
-
+    def build_inputs(self, pipe: "Ideogram4_6Pipeline", prompt, height, width, edit_latents, edit_grids):
         messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
-        text = pipe.tokenizer.apply_chat_template(messages, add_generation_prompt=ref_latents is None, tokenize=False)
+        text = pipe.tokenizer.apply_chat_template(messages, add_generation_prompt=edit_latents is None, tokenize=False)
         token_ids = pipe.tokenizer(text, return_tensors="pt", add_special_tokens=False)["input_ids"][0]
         num_text_tokens = int(token_ids.shape[0])
         if num_text_tokens > self.max_text_tokens:
@@ -204,8 +204,8 @@ class Ideogram4_6Unit_PromptEmbedder(PipelineUnit):
         patch = pipe.dit.patch_size * 8
         grid_h = height // patch
         grid_w = width // patch
-        num_ref_tokens = 0 if ref_latents is None else ref_latents.shape[0]
-        cond_len = num_text_tokens + num_ref_tokens
+        num_edit_tokens = 0 if edit_latents is None else edit_latents.shape[0]
+        cond_len = num_text_tokens + num_edit_tokens
         total_seq_len = cond_len + grid_h * grid_w
 
         h_idx = torch.arange(grid_h).view(-1, 1).expand(grid_h, grid_w).reshape(-1)
@@ -223,8 +223,8 @@ class Ideogram4_6Unit_PromptEmbedder(PipelineUnit):
         text_pos_3d = torch.stack([text_pos, text_pos, text_pos], dim=1)
         text_position_ids[0, :num_text_tokens] = text_pos_3d
         position_ids[0, :num_text_tokens] = text_pos_3d
-        if num_ref_tokens > 0:
-            position_ids[0, num_text_tokens:cond_len] = self.reference_position_ids(ref_grids, num_text_tokens)
+        if num_edit_tokens > 0:
+            position_ids[0, num_text_tokens:cond_len] = self.reference_position_ids(edit_grids, num_text_tokens)
         position_ids[0, cond_len:] = image_pos
         indicator[0, :num_text_tokens] = LLM_TOKEN_INDICATOR
         indicator[0, num_text_tokens:cond_len] = INPUT_IMAGE_LATENT_INDICATOR
@@ -238,18 +238,29 @@ class Ideogram4_6Unit_PromptEmbedder(PipelineUnit):
         with torch.no_grad():
             llm_features = pipe.text_encoder(token_ids_padded, attention_mask, text_position_ids[..., 0].contiguous().to(pipe.device))
 
-        ref_latents_padded = torch.zeros(1, total_seq_len, pipe.dit.config.ref_in_channels, dtype=torch.float32, device=pipe.device)
-        if num_ref_tokens > 0:
-            ref_latents_padded[0, num_text_tokens:cond_len] = ref_latents
+        ref_latents = torch.zeros(1, total_seq_len, pipe.dit.config.ref_in_channels, dtype=torch.float32, device=pipe.device)
+        if num_edit_tokens > 0:
+            ref_latents[0, num_text_tokens:cond_len] = edit_latents
 
-        inputs_shared.update({
+        return {
             "llm_features": llm_features,
-            "ref_latents": ref_latents_padded,
+            "ref_latents": ref_latents,
             "position_ids": position_ids.to(pipe.device),
             "segment_ids": segment_ids,
             "indicator": indicator,
             "cond_len": cond_len,
-        })
+        }
+
+    def process(self, pipe: "Ideogram4_6Pipeline", inputs_shared, inputs_posi, inputs_nega):
+        height = inputs_shared.get("height")
+        width = inputs_shared.get("width")
+        edit_latents = inputs_shared.get("edit_latents")
+        edit_grids = inputs_shared.get("edit_grids", [])
+
+        pipe.load_models_to_device(self.onload_model_names)
+        inputs_posi.update(self.build_inputs(pipe, inputs_posi.get("prompt", ""), height, width, edit_latents, edit_grids))
+        if inputs_shared.get("cfg_scale", 1.0) != 1:
+            inputs_nega.update(self.build_inputs(pipe, inputs_nega.get("prompt", ""), height, width, edit_latents, edit_grids))
         return inputs_shared, inputs_posi, inputs_nega
 
 

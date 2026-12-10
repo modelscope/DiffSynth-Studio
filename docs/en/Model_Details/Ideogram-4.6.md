@@ -76,11 +76,13 @@ The NF4 checkpoint is loaded with bitsandbytes, which must be installed in the e
 
 ## Model Inference
 
-The model is loaded via `Ideogram4_6Pipeline.from_pretrained`, see [Loading Models](../Pipeline_Usage/Model_Inference.md#loading-models) for details.
+The model is loaded via `Ideogram4_6Pipeline.from_pretrained`, see [Loading Models](../Pipeline_Usage/Model_Inference.md) for details.
 
 The input parameters for `Ideogram4_6Pipeline` inference include:
 
 * `prompt`: Prompt describing the content appearing in the image, or the edit to apply to `edit_image`. Ideogram 4.6 supports structured JSON format prompts, including high-level description, style description, and compositional deconstruction.
+* `negative_prompt`: Negative prompt describing content that should not appear in the image, default value is `""`. It is only used when `cfg_scale` is not 1.
+* `cfg_scale`: Classifier-free guidance scale, default value is 1.0, i.e. the official CFG-free sampling with one transformer pass per step. Setting it above 1 enables classifier-free guidance: the prompt and `negative_prompt` are both encoded and two transformer passes are performed per step, trading speed for stronger prompt following.
 * `edit_image`: Reference image or a list of reference images for editing. The image is resized to a multiple of 32 pixels and encoded into latent tokens; the generated image has the same content as the reference except for the requested change.
 * `input_image`: Input image for image-to-image generation, used in conjunction with `denoising_strength`. Unlike `edit_image`, it is used as the initial noisy latent instead of a conditioning signal, mainly for training.
 * `denoising_strength`: Denoising strength, range is 0~1, default value is 1. When `input_image` is not provided, do not set this to a non-1 value.
@@ -88,7 +90,7 @@ The input parameters for `Ideogram4_6Pipeline` inference include:
 * `width`: Image width, must be a multiple of 16. Same default behavior as `height`.
 * `seed`: Random seed. Default is `None`, meaning completely random.
 * `rand_device`: Computing device for generating random Gaussian noise matrix, default is `"cpu"`.
-* `num_inference_steps`: Number of inference steps, default value is 12. Ideogram 4.6 runs without classifier-free guidance.
+* `num_inference_steps`: Number of inference steps, default value is 12 (the official preset).
 
 The text prompt is limited to 2048 tokens.
 
@@ -177,6 +179,6 @@ We provide recommended training scripts for each model, please refer to the tabl
 
 ## Notes
 
-* Ideogram 4.6 runs 12 sampling steps without classifier-free guidance; there is no `negative_prompt` / `cfg_scale` parameter.
+* Ideogram 4.6 runs 12 sampling steps without classifier-free guidance by default (`cfg_scale=1.0`), matching the official release. `cfg_scale > 1` enables CFG at the cost of a second transformer pass per step; the model was not trained with CFG, so start from a small value (e.g. 1.5~2.0) and keep the negative prompt short.
 * A sample is a single packed sequence (`[text][edit image][output image]`), so the batch size is always 1; use multiple GPUs or gradient accumulation for a larger effective batch.
 * The reference implementation's `snapback` post-processing and the magic-prompt caption upsampler are not part of this pipeline; write structured JSON captions directly for the best results.

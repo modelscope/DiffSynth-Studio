@@ -81,6 +81,8 @@ NF4 权重依赖 bitsandbytes，需要先在环境中安装（`pip install bitsa
 `Ideogram4_6Pipeline` 推理的输入参数包括：
 
 * `prompt`：描述图像内容的提示词，或对 `edit_image` 的编辑指令。Ideogram 4.6 支持结构化 JSON 格式提示词，包括整体描述、风格描述与构图拆解。
+* `negative_prompt`：描述不希望出现在图像中的内容的负面提示词，默认值为 `""`。仅在 `cfg_scale` 不为 1 时生效。
+* `cfg_scale`：CFG（无分类器引导）系数，默认值为 1.0，即官方的不使用 CFG、每步只做一次 transformer 前向的采样方式。设为大于 1 时启用 CFG：提示词与 `negative_prompt` 都会被编码，每步执行两次 transformer 前向，以速度为代价换取更强的提示词遵循。
 * `edit_image`：用于编辑的参考图或参考图列表。图像会被缩放到 32 像素的倍数并编码成 latent token，生成结果除指定改动外与参考图保持一致。
 * `input_image`：图生图（img2img）的输入图像，与 `denoising_strength` 配合使用。与 `edit_image` 不同，它作为初始的含噪 latent 而不是条件信号，主要用于训练。
 * `denoising_strength`：去噪强度，范围 0~1，默认值为 1。未传入 `input_image` 时请不要将其设为非 1 值。
@@ -88,7 +90,7 @@ NF4 权重依赖 bitsandbytes，需要先在环境中安装（`pip install bitsa
 * `width`：图像宽度，必须是 16 的倍数，默认行为与 `height` 相同。
 * `seed`：随机种子，默认值为 `None`，表示完全随机。
 * `rand_device`：生成随机高斯噪声矩阵的计算设备，默认值为 `"cpu"`。
-* `num_inference_steps`：推理步数，默认值为 12。Ideogram 4.6 不使用 CFG，因此没有 `negative_prompt` / `cfg_scale` 参数。
+* `num_inference_steps`：推理步数，默认值为 12（官方预设）。
 
 文本提示词上限为 2048 个 token。
 
@@ -177,6 +179,6 @@ modelscope download --dataset DiffSynth-Studio/diffsynth_example_dataset --local
 
 ## 说明
 
-* Ideogram 4.6 采用 12 步、无 CFG 的采样，因此没有 `negative_prompt` / `cfg_scale` 参数。
+* Ideogram 4.6 默认采用 12 步、无 CFG 的采样（`cfg_scale=1.0`），与官方发布一致；`cfg_scale > 1` 可启用 CFG，代价是每步多一次 transformer 前向。模型本身并非以 CFG 训练，建议从小值（如 1.5~2.0）开始，并保持负面提示词较短。
 * 单个样本是一条 packed 序列（`[文本][编辑图][输出图]`），因此 batch size 恒为 1；需要更大等效 batch 时请使用多卡或梯度累积。
 * 官方实现中的 `snapback` 后处理与 magic-prompt 提示词改写未接入本 Pipeline；直接书写结构化 JSON 提示词即可获得最佳效果。
