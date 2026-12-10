@@ -33,12 +33,12 @@ vram_config = {
     "pin_memory": True,
 }
 
-# 24 GB case: int8 7bpp backbone + pruned refiner + bf16 TE.
+# 24 GB case: int8 6.5bpp backbone + pruned refiner + bf16 TE.
 pipe = ViduS3AvatarPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
     vram_limit=24,
     model_configs=[
-        ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/avatar_mini_int8_7bpp.safetensors", **vram_config),
+        ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/avatar_mini_int8_6.5bpp.safetensors", **vram_config),
         ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/refiner_avatar_int8_pruned.safetensors", **vram_config),
         ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="lightvae/decoder.safetensors", **vram_config),
         ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="audio_vae/model.safetensors", computation_dtype=torch.float32),
