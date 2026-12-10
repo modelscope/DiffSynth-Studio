@@ -41,6 +41,8 @@
 
 > 目前本项目的开发人员有限，大部分工作由 [Artiprocher](https://github.com/Artiprocher) 和 [mi804](https://github.com/mi804) 负责，因此新功能的开发进展会比较缓慢，issue 的回复和解决速度有限，我们对此感到非常抱歉，请各位开发者理解。
 
+- **2026年12月10日** Ideogram 4.6 开源，已支持文生图与图像编辑推理、低显存推理，以及 BF16、FP8、NF4 三种权重的全量训练和 LoRA 训练。详情请参考[文档](/docs/zh/Model_Details/Ideogram-4.6.md)和[示例代码](/examples/ideogram4_6/)。
+
 - **2026年12月8日** Vidu-S3 开源，欢迎加入视频生成模型家族！支持音频驱动人像动画（Avatar）与参考图引导视频编辑（Editing），并提供低显存推理能力。详情请参考[文档](/docs/zh/Model_Details/Vidu-S3.md)和[示例代码](/examples/vidu_s3/)。
 
 - **2026年12月7日** 我们接入了 MAGI-2-preview，欢迎加入视频生成模型家族！支持文生音视频、图生音视频、两阶段 1080p 精修生成和低显存推理能力。详情请参考[文档](/docs/zh/Model_Details/MAGI-2-preview.md)和[示例代码](/examples/magi2/)。
@@ -109,8 +111,6 @@
 - **2026年8月7日** 我们为 Wan 系列新增了 Wan-Animate-2，输入一张参考图和一段驱动视频，即可让参考角色演绎驱动视频中的动作，生成高质量角色动画，包含标准与蒸馏两个变体。详情请参考[文档](/docs/zh/Model_Details/Wan.md)和[示例代码](/examples/wanvideo/)。
 
 - **2026年8月3日** MiniMax-H3 开源，欢迎加入视频生成模型家族！支持文生音视频、首尾帧引导生成、参考驱动生成、低显存推理以及 NF4 量化推理。详情请参考[文档](/docs/zh/Model_Details/MiniMax-H3.md)和[示例代码](/examples/minimax_h3/)。
-
-- **2026年12月10日** Ideogram 4.6 开源，已支持文生图与图像编辑推理、低显存推理，以及 BF16、FP8、NF4 三种权重的全量训练和 LoRA 训练。详情请参考[文档](/docs/zh/Model_Details/Ideogram-4.6.md)和[示例代码](/examples/ideogram4_6/)。
 
 - **2026年7月28日** LingBot-Video 开源，欢迎加入视频生成模型家族！本次开源包含 Dense-1.3B 和 MoE-30B-A3B 两个版本（MoE 版总参数量 30B、每个 token 激活约 3B），均支持文生视频、图生视频、文生图推理、低显存推理以及 LoRA / 全量训练能力。详情请参考[文档](/docs/zh/Model_Details/LingBot-Video.md)和[示例代码](/examples/lingbot_video/)。特别感谢 [NancyFyong](https://github.com/NancyFyong) 贡献了本模型的接入代码！
 

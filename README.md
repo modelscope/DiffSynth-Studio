@@ -41,6 +41,8 @@ See also:
 
 > Currently, the development personnel of this project are limited, with most of the work handled by [Artiprocher](https://github.com/Artiprocher) and [mi804](https://github.com/mi804). Therefore, the progress of new feature development will be relatively slow, and the speed of responding to and resolving issues is limited. We apologize for this and ask developers to understand.
 
+- **December 10, 2026**: Ideogram 4.6 open-sourced. Support includes text-to-image and image editing inference, low VRAM inference, full training, and LoRA training for the BF16, FP8, and NF4 checkpoints. For details, please refer to the [documentation](/docs/en/Model_Details/Ideogram-4.6.md) and [example code](/examples/ideogram4_6/).
+
 - **December 8, 2026** Vidu-S3 open-sourced, welcome a new member to the video model family! Support includes audio-driven portrait animation (Avatar) and reference-image-guided video editing (Editing), with low VRAM inference. For details, please refer to the [documentation](/docs/en/Model_Details/Vidu-S3.md) and [example code](/examples/vidu_s3/).
 
 - **December 7, 2026** We integrated MAGI-2-preview, welcome a new member to the video model family! Support includes text-to-audio-video generation, image-to-audio-video generation, two-stage 1080p refinement, and low VRAM inference. For details, please refer to the [documentation](/docs/en/Model_Details/MAGI-2-preview.md) and [example code](/examples/magi2/).
@@ -109,8 +111,6 @@ See also:
 - **August 7, 2026** We add support for Wan-Animate-2 in the Wan series. Given a reference image and a driving video, it makes the reference character perform the motions in the driving video, generating high-quality character animation, with both standard and distilled variants. For details, please refer to the [documentation](/docs/en/Model_Details/Wan.md) and [example code](/examples/wanvideo/).
 
 - **August 3, 2026** MiniMax-H3 open-sourced, welcome a new member to the video model family! Support includes text-to-video-audio generation, keyframe-guided generation, reference-driven generation, low VRAM inference, and NF4-quantized inference. For details, please refer to the [documentation](/docs/en/Model_Details/MiniMax-H3.md) and [example code](/examples/minimax_h3/).
-
-- **December 10, 2026**: Ideogram 4.6 open-sourced. Support includes text-to-image and image editing inference, low VRAM inference, full training, and LoRA training for the BF16, FP8, and NF4 checkpoints. For details, please refer to the [documentation](/docs/en/Model_Details/Ideogram-4.6.md) and [example code](/examples/ideogram4_6/).
 
 - **July 28, 2026** LingBot-Video open-sourced, welcome a new member to the video model family! This release includes two variants, Dense-1.3B and MoE-30B-A3B (30B total parameters, ~3B active per token), both supporting text-to-video, image-to-video and text-to-image generation, low VRAM inference, and LoRA / full training capabilities. For details, please refer to the [documentation](/docs/en/Model_Details/LingBot-Video.md) and [example code](/examples/lingbot_video/). Huge thanks to [NancyFyong](https://github.com/NancyFyong) for contributing the integration of this model!
 
