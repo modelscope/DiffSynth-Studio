@@ -42,6 +42,7 @@
 > 目前本项目的开发人员有限，大部分工作由 [Artiprocher](https://github.com/Artiprocher) 和 [mi804](https://github.com/mi804) 负责，因此新功能的开发进展会比较缓慢，issue 的回复和解决速度有限，我们对此感到非常抱歉，请各位开发者理解。
 
 - **2026年12月10日** Ideogram 4.6 开源，已支持文生图与图像编辑推理、低显存推理，以及 BF16、FP8、NF4 三种权重的全量训练和 LoRA 训练。详情请参考[文档](/docs/zh/Model_Details/Ideogram-4.6.md)和[示例代码](/examples/ideogram4_6/)。
+
 - **2026年12月10日** 我们为 Vidu-S3 提供了[无损剪枝与 EntroPack 量化模型](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)，并配套 KV-Cache 压缩支持，大幅降低推理显存：完整的 10 秒 Avatar / Editing 示例最低 **12 GB** 即可高效运行，且生成速度快于原始权重。详见[模型卡片](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)和[示例代码](/examples/vidu_s3/)。
 
 - **2026年12月8日** Vidu-S3 开源，欢迎加入视频生成模型家族！支持音频驱动人像动画（Avatar）与参考图引导视频编辑（Editing），并提供低显存推理能力。详情请参考[文档](/docs/zh/Model_Details/Vidu-S3.md)和[示例代码](/examples/vidu_s3/)。
