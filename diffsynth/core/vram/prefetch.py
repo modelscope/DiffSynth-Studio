@@ -26,7 +26,7 @@ back to the normal synchronous copy. Prefetching therefore never changes
 results and never requires more memory than is available.
 
 Controlled by two environment variables, read at import time:
-DIFFSYNTH_PREFETCH_DEPTH (how many modules to prefetch ahead; 0 disables)
+DIFFSYNTH_PREFETCH_DEPTH (how many modules to prefetch ahead; default 0, i.e. disabled)
 and DIFFSYNTH_PREFETCH_MIN_BYTES (skip modules smaller than this).
 """
 import itertools
@@ -130,7 +130,7 @@ def get_scheduler(device_type):
 
 
 class PrefetchMixin:
-    prefetch_depth = int(os.environ.get("DIFFSYNTH_PREFETCH_DEPTH", 1))
+    prefetch_depth = int(os.environ.get("DIFFSYNTH_PREFETCH_DEPTH", 0))
     prefetch_min_bytes = int(os.environ.get("DIFFSYNTH_PREFETCH_MIN_BYTES", 64 * 1024**2))
 
     def _prefetch_nbytes(self):

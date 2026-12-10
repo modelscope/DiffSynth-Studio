@@ -1,9 +1,22 @@
+from dataclasses import asdict
+
 from diffsynth.core.loader import ModelConfig
 from diffsynth.core.quant import QuantizeConfig, MixedQuantizeConfig
 from diffsynth.models.model_loader import ModelPool
+from diffsynth.configs import MODEL_CONFIGS
 from diffsynth.core.loader import hash_model_file
+from diffsynth.core.loader.file import hash_state_dict_keys
 from safetensors.torch import save_file
+import json
 import os
+
+
+def _quant_config_dict(quantize):
+    def clean(config):
+        return {k: v for k, v in asdict(config).items() if v is not None and v != {}}
+    if isinstance(quantize, MixedQuantizeConfig):
+        return {"load_prequantized": True, "configs": [clean(c) for c in quantize.configs]}
+    return dict(clean(quantize), load_prequantized=True)
 
 
 def save_quantized_model(model_config: ModelConfig, output_path: str, device="cuda") -> str:
@@ -22,6 +35,17 @@ def save_quantized_model(model_config: ModelConfig, output_path: str, device="cu
     model = pool.model[0]
     state_dict = {key: value.cpu() for key, value in model.state_dict().items()}
     tensors, metadata = quantize.flatten_state_dict(state_dict)
+    source_hash = hash_model_file(model_config.path)
+    source = next(c for c in MODEL_CONFIGS if c["model_hash"] == source_hash and c["model_name"] == pool.model_name[0])
+    config = {
+        "model_hash": hash_state_dict_keys(tensors),
+        "model_name": source["model_name"],
+        "model_class": source["model_class"],
+        "quant_config": _quant_config_dict(quantize),
+    }
+    if source.get("extra_kwargs"):
+        config["extra_kwargs"] = source["extra_kwargs"]
+    metadata["diffsynth_model_config"] = json.dumps(config)
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     save_file(tensors, output_path, metadata=metadata)
     print(

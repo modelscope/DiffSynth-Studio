@@ -32,7 +32,7 @@ DIFFSYNTH_MODEL_BASE_PATH="./path_to_my_models" python xxx.py
 
 ## `DIFFSYNTH_PREFETCH_DEPTH`
 
-异步权重预取的深度（提前预取多少个模块），默认是 `1`，设为 `0` 可关闭。启用后，流式模块（未常驻 GPU 的层）在计算的同时，后续模块的权重由后台线程在独立设备 stream 上异步拷贝到 GPU，把权重搬运与计算重叠以隐藏拷贝耗时，适用于 CPU Offload 与 Disk Offload（Disk Offload 的盘读也在后台线程完成）。深度越大，在途副本越多，显存占用越高。设备后端不支持所需 stream/显存 API 时预取自动关闭并给出一次警告。
+异步权重预取的深度（提前预取多少个模块），默认是 `0`（即关闭），设为正整数可开启。启用后，流式模块（未常驻 GPU 的层）在计算的同时，后续模块的权重由后台线程在独立设备 stream 上异步拷贝到 GPU，把权重搬运与计算重叠以隐藏拷贝耗时，适用于 CPU Offload 与 Disk Offload（Disk Offload 的盘读也在后台线程完成）。深度越大，在途副本越多，显存占用越高。设备后端不支持所需 stream/显存 API 时预取自动关闭并给出一次警告。
 
 ## `DIFFSYNTH_PREFETCH_MIN_BYTES`
 

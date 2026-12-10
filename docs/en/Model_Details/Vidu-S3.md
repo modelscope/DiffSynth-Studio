@@ -72,6 +72,7 @@ dataset_snapshot_download(
     local_dir="data/diffsynth_example_dataset",
     allow_file_pattern="vidu_s3/Vidu-S3-Mini-Avatar/*",
 )
+# Speech-driven avatar.
 prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_example_prompt.json")
 first_frame = Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_example_image.png")
 audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_example_audio.wav", resample=True, resample_rate=48000)
@@ -79,6 +80,30 @@ audio = convert_to_stereo(audio).unsqueeze(0)
 images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, height=688, width=384, audio=audio, duration=10, seed=42)
 mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
 write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar.mp4", fps=24, audio_sample_rate=48000)
+
+# Silent audio: motion driven by prompt only.
+prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_prompt_silent.json")
+silent_audio = torch.zeros_like(audio)
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, height=688, width=384, audio=silent_audio, duration=10, seed=42)
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), silent_audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Silent.mp4", fps=24, audio_sample_rate=48000)
+
+# Speech-driven avatar with a reference image.
+prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_prompt_reference.json")
+reference_images = [Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/plush_bear.png")]
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
+              references=[[], reference_images], reference_time_ranges=[[0.0, 5.0], [5.0, 10.0]],
+              height=688, width=384, audio=audio, duration=10, seed=42)
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Reference.mp4", fps=24, audio_sample_rate=48000)
+
+# Enable KV-Cache compression to reduce memory.
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
+              references=[[], reference_images], reference_time_ranges=[[0.0, 5.0], [5.0, 10.0]],
+              height=688, width=384, audio=audio, duration=10, seed=42,
+              kv_compress_config=[{"method": "entropack", "target_bpp": 4.0}])
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Reference-EntroPack.mp4", fps=24, audio_sample_rate=48000)
 ```
 
 ## Model Overview
@@ -128,11 +153,13 @@ Parameters:
 * `prompts`: list of prompt strings, one per time segment (each a structured caption).
 * `time_ranges`: list of `[start, end]` second pairs, aligned with `prompts`; segments must not overlap (gaps reuse the previous segment), and the last segment is extended to `duration`. A `load_timeline` helper (see Quick Start) converts the default timeline JSON (`[{"time_range": [start, end], "prompt": ...}]`) into these two lists.
 * `first_frame`: first-frame portrait (PIL Image); the output video's first frame is anchored to it.
-* `audio`: driving audio, `[1, C, T]` tensor at 48kHz (scripts resample automatically).
-* `reference_images`: up to 3 optional reference images.
+* `audio`: driving audio, `[1, C, T]` tensor at 48kHz (scripts resample automatically). If no audio is available, pass an all-zero tensor of the same shape (silent driving), with `T = duration * 48000`.
+* `references`: optional reference images grouped by time segment; `references[i]` is the active set for segment i (up to 3 images per segment, `[]` means no reference image in that segment).
+* `reference_time_ranges`: `[start, end]` second pairs aligned with `references`, applied at 0.5s chunk granularity (`start <= t < end`). Time not covered by any range uses no reference image, and the last segment is not extended. May be omitted for a single set (defaults to `[0, duration]`).
 * `duration`: clip length in seconds, 0.5s steps, ≥1s.
 * `height` / `width`: output resolution in pixels (default `512×512`), rounded to multiples of 16. Their product is the target area; reference images are fitted to this same area keeping their own aspect ratio. Recommended area presets: `512×512` (≈512²), `720p` (≈960²), `1080p` (≈1440²) — pick `height`/`width` by your aspect ratio so that `height*width` ≈ the preset area.
 * `seed`: random seed, default 42.
+* `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
 
 ### Editing (`ViduS3EditingPipeline`)
 
@@ -189,6 +216,11 @@ reference_images = [
 ]
 images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42)
 write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-Editing.mp4", fps=24)
+
+# Enable KV-Cache compression to reduce memory.
+images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42,
+              kv_compress_config=[{"method": "entropack", "target_bpp": 4.0}])
+write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-Editing-EntroPack.mp4", fps=24)
 ```
 
 Parameters:
@@ -198,8 +230,33 @@ Parameters:
 * `reference_images`: 0–2 images, ordered to match `<Image1>/<Image2>` in the prompt. With no reference image the edit is text-guided.
 * `height` / `width`: output resolution in pixels (default `512×512`), rounded to multiples of 16. Reference images are fitted to the `height*width` area keeping their own aspect ratio. Recommended area presets: `512²`, `960²` (720p), `1440²` (1080p).
 * `seed`: random seed, default 42.
+* `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
 
 Editing has no audio branch; its output is silent video — mux the source audio separately if needed.
+
+### Video Refinement (`refine_video`)
+
+Both pipelines expose `refine_video`: skip the backbone and use only the refiner to refine/upsample an input video 2x. Suitable for video enhancement and perceptual super-resolution.
+
+```python
+# Editing: purely visual conditioning, no extra inputs; recommended for generic video super-resolution
+images = pipe.refine_video(video, height=1168, width=784, seed=42)  # input 784x1168 -> output 1568x2336
+
+# Avatar: audio-conditioned, for refining audio-aligned digital-human videos
+images = pipe.refine_video(video, height=688, width=384, audio=audio, seed=42)
+```
+
+Parameters:
+
+* `video`: list of PIL images. Frame count is truncated down: Editing to `4k+1`, Avatar to `12k+1` (1 head latent frame + 3 latent frames per body chunk).
+* `height` / `width`: **input (LR) resolution**, rounded to multiples of 16; **the output is always 2x**. For native-resolution super-resolution of a source video, pass the source resolution (rounded to multiples of 16).
+* `first_frame` (Avatar only): clean HR anchor for the first refined window; **default `None` means no anchor — every frame, including the first, is refined and upsampled**; when provided, the first window is anchored by its 2x encoding.
+* `audio` (Avatar only): driving audio `[1, C, T]` at 48kHz; `None` fills zero audio (silent refinement). The Avatar refiner uses audio to refine the mouth region; prefer the Editing pipeline for generic video super-resolution.
+* `seed` / `rand_device` / `progress_bar_cmd`: same as `__call__`.
+
+Notes:
+
+* Only the refiner + LightVAE + Wan VAE need to be loaded (Avatar additionally audio_vae + wav2vec); no backbone or text encoder.
 
 ### Quantization and VRAM Notes
 

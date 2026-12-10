@@ -32,7 +32,7 @@ Attention mechanism implementation method. Can be set to `customized_fa_kernel`,
 
 ## `DIFFSYNTH_PREFETCH_DEPTH`
 
-Depth of asynchronous weight prefetch (how many modules to prefetch ahead). Default is `1`; set `0` to disable. When enabled, while a streaming module (a layer not resident in GPU memory) is computing, the weights of upcoming modules are copied to the GPU on a dedicated device stream by a background worker, overlapping weight transfer with compute to hide copy time. Applies to both CPU offload and disk offload (disk reads also run on the background worker). A larger depth keeps more in-flight replicas and uses more GPU memory. On device backends lacking the required stream/memory APIs, prefetch is turned off with a one-time warning.
+Depth of asynchronous weight prefetch (how many modules to prefetch ahead). Default is `0` (disabled); set a positive integer to enable. When enabled, while a streaming module (a layer not resident in GPU memory) is computing, the weights of upcoming modules are copied to the GPU on a dedicated device stream by a background worker, overlapping weight transfer with compute to hide copy time. Applies to both CPU offload and disk offload (disk reads also run on the background worker). A larger depth keeps more in-flight replicas and uses more GPU memory. On device backends lacking the required stream/memory APIs, prefetch is turned off with a one-time warning.
 
 ## `DIFFSYNTH_PREFETCH_MIN_BYTES`
 

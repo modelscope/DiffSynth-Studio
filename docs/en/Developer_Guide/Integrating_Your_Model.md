@@ -147,6 +147,23 @@ if hash_model_file(model_path) == model_hash:
 
 The `model_hash` in `diffsynth/configs/model_configs.py` is not uniquely existing. Multiple models may exist in the same model file. For this situation, please use multiple model Configs to load each model separately, and write the corresponding `state_dict_converter` to separate the parameters required by each model.
 
+### Embedding the Model Config in the Model File (Optional)
+
+Besides registering in `model_configs.py`, you can write the model Config directly into the safetensors file's metadata, making the file self-describing. At load time, `ModelPool` reads the `diffsynth_model_config` metadata field (a JSON string with the same fields as a `MODEL_CONFIGS` entry, including `model_hash`); if that `model_hash` is not registered yet, it is registered dynamically and loaded through the normal flow:
+
+```python
+import json
+from safetensors.torch import save_file
+from diffsynth.core.loader.file import hash_state_dict_keys
+
+config = {
+    "model_hash": hash_state_dict_keys(state_dict),
+    "model_name": "qwen_image_text_encoder",
+    "model_class": "diffsynth.models.qwen_image_text_encoder.QwenImageTextEncoder",
+}
+save_file(state_dict, model_path, metadata={"diffsynth_model_config": json.dumps(config)})
+```
+
 ## Step 4: Verifying Whether the Model Can Be Recognized and Loaded
 
 After model integration, the following code can be used to verify whether the model can be correctly recognized and loaded. The following code will attempt to load the model into memory:

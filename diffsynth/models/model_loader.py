@@ -1,4 +1,5 @@
 from ..core.loader import load_model, hash_model_file
+from ..core.loader.file import load_metadata_from_safetensors
 from ..core.vram import AutoWrappedModule
 from ..core.quant import QuantizeConfig, MixedQuantizeConfig
 from ..core.distributed import install_sequence_parallel, parallel_context
@@ -104,10 +105,23 @@ class ModelPool:
             return QuantizeConfig(**registered)
         return quantize
 
+    def register_metadata_config(self, path):
+        if not all(str(p).endswith(".safetensors") for p in (path if isinstance(path, list) else [path])):
+            return
+        raw = load_metadata_from_safetensors(path).get("diffsynth_model_config")
+        if raw is None:
+            return
+        config = json.loads(raw)
+        if any(not config[k].startswith("diffsynth.") for k in ("model_class", "state_dict_converter") if k in config):
+            raise ValueError("diffsynth_model_config: model_class/state_dict_converter must be in the diffsynth namespace")
+        if all(c["model_hash"] != config["model_hash"] for c in MODEL_CONFIGS):
+            MODEL_CONFIGS.append(config)
+
     def auto_load_model(self, path, vram_config=None, vram_limit=None, clear_parameters=False, state_dict=None, quantize=None, parallel_config=None, pin_memory=False):
         print(f"Loading models from: {json.dumps(path, indent=4)}")
         if vram_config is None:
             vram_config = self.default_vram_config()
+        self.register_metadata_config(path)
         model_hash = hash_model_file(path)
         loaded = False
         for config in MODEL_CONFIGS:

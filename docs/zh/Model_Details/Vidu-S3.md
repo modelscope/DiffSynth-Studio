@@ -72,6 +72,7 @@ dataset_snapshot_download(
     local_dir="data/diffsynth_example_dataset",
     allow_file_pattern="vidu_s3/Vidu-S3-Mini-Avatar/*",
 )
+# Speech-driven avatar.
 prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_example_prompt.json")
 first_frame = Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_example_image.png")
 audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_example_audio.wav", resample=True, resample_rate=48000)
@@ -79,6 +80,30 @@ audio = convert_to_stereo(audio).unsqueeze(0)
 images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, height=688, width=384, audio=audio, duration=10, seed=42)
 mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
 write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar.mp4", fps=24, audio_sample_rate=48000)
+
+# Silent audio: motion driven by prompt only.
+prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_prompt_silent.json")
+silent_audio = torch.zeros_like(audio)
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, height=688, width=384, audio=silent_audio, duration=10, seed=42)
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), silent_audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Silent.mp4", fps=24, audio_sample_rate=48000)
+
+# Speech-driven avatar with a reference image.
+prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/avatar_prompt_reference.json")
+reference_images = [Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/plush_bear.png")]
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
+              references=[[], reference_images], reference_time_ranges=[[0.0, 5.0], [5.0, 10.0]],
+              height=688, width=384, audio=audio, duration=10, seed=42)
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Reference.mp4", fps=24, audio_sample_rate=48000)
+
+# Enable KV-Cache compression to reduce memory.
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
+              references=[[], reference_images], reference_time_ranges=[[0.0, 5.0], [5.0, 10.0]],
+              height=688, width=384, audio=audio, duration=10, seed=42,
+              kv_compress_config=[{"method": "entropack", "target_bpp": 4.0}])
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Reference-EntroPack.mp4", fps=24, audio_sample_rate=48000)
 ```
 
 ## 模型总览
@@ -128,11 +153,13 @@ images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
 * `prompts`: 提示词字符串列表，每个时间段一条（结构化 caption）。
 * `time_ranges`: `[start, end]` 秒数对列表，与 `prompts` 一一对应；段不可重叠（间隙沿用前一段），末段自动延展到 `duration`。可用 `load_timeline` 辅助函数（见快速开始）把默认时间线 JSON（`[{"time_range": [start, end], "prompt": ...}]`）转成这两个列表。
 * `first_frame`: 首帧人像（PIL Image）；输出视频首帧锚定到该图。
-* `audio`: 驱动音频，`[1, C, T]` 张量，48kHz（脚本自动重采样）。
-* `reference_images`: 可选 ≤3 张参考图。
+* `audio`: 驱动音频，`[1, C, T]` 张量，48kHz（脚本自动重采样）。无法提供音频时，传入同 shape 的全零张量即可（静音驱动），`T` 取 `duration * 48000`。
+* `references`: 可选，按时间段分组的参考图；`references[i]` 是第 i 段活跃的参考图列表（每段 ≤3 张，`[]` 表示该段不使用参考图）。
+* `reference_time_ranges`: 与 `references` 一一对应的 `[start, end]` 秒区间，按 0.5 秒 chunk 粒度生效（`start <= t < end`）；未被任何区间覆盖的时间不使用参考图，末段不自动延展。只有一组参考图时可省略（默认 `[0, duration]`）。
 * `duration`: 生成时长（秒），0.5 秒步进，≥1 秒。
 * `height` / `width`: 输出分辨率（像素，默认 `512×512`），取整到 16 的倍数。两者乘积即目标面积；参考图按同一面积保各自宽高比缩放。推荐面积档位：`512×512`（≈512²）、`720p`（≈960²）、`1080p`（≈1440²）——按宽高比选取 `height`/`width` 使 `height*width` ≈ 档位面积。
 * `seed`: 随机种子，默认 42。
+* `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。
 
 ### Editing（`ViduS3EditingPipeline`）
 
@@ -189,6 +216,11 @@ reference_images = [
 ]
 images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42)
 write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-Editing.mp4", fps=24)
+
+# Enable KV-Cache compression to reduce memory.
+images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42,
+              kv_compress_config=[{"method": "entropack", "target_bpp": 4.0}])
+write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-Editing-EntroPack.mp4", fps=24)
 ```
 
 输入参数：
@@ -198,8 +230,33 @@ write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu
 * `reference_images`: 0–2 张参考图，顺序对应提示词中的 `<Image1>/<Image2>`。不给参考图时为纯文本引导编辑。
 * `height` / `width`: 输出分辨率（像素，默认 `512×512`），取整到 16 的倍数。参考图按 `height*width` 面积保各自宽高比缩放。推荐面积档位：`512²`、`960²`（720p）、`1440²`（1080p）。
 * `seed`: 随机种子，默认 42。
+* `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。
 
 Editing 无音频分支，输出为无声视频——如需声音请自行混入源音频。
+
+### 视频精修（`refine_video`）
+
+两个 pipeline 均提供 `refine_video`：跳过 backbone，仅用 refiner 对输入视频做 2× 生成式精修/超分。适合视频增强与超分观感提升。
+
+```python
+# Editing：纯视觉条件、无额外输入，通用视频超分推荐
+images = pipe.refine_video(video, height=1168, width=784, seed=42)  # 输入 784×1168 → 输出 1568×2336
+
+# Avatar：带音频条件，适合音画对齐的数字人视频精修
+images = pipe.refine_video(video, height=688, width=384, audio=audio, seed=42)
+```
+
+输入参数：
+
+* `video`: PIL 图像列表。帧数向下截断：Editing 为 `4k+1`，Avatar 为 `12k+1`（head 1 latent 帧 + 每 body chunk 3 latent 帧）。
+* `height` / `width`: **输入（LR）分辨率**，取整到 16 的倍数；**输出恒为其 2×**。对源视频做原生分辨率超分时直接传源分辨率（取 16 倍数）。
+* `first_frame`（仅 Avatar）: 首精修窗的干净 HR 锚帧；**默认 `None` 表示不设锚，整段视频（含首帧）全部精修上采样**；传入时首窗以该帧 2× 编码锚定。
+* `audio`（仅 Avatar）: 驱动音频 `[1, C, T]` @48kHz；`None` 时补零音频（静音精修）。Avatar refiner 用音频精修口型区域，通用视频超分建议改用 Editing pipeline。
+* `seed` / `rand_device` / `progress_bar_cmd`: 同 `__call__`。
+
+说明：
+
+* 只需加载 refiner + LightVAE + Wan VAE（Avatar 另加 audio_vae + wav2vec），不需要 backbone 与 text encoder。
 
 ### 量化与显存说明
 
