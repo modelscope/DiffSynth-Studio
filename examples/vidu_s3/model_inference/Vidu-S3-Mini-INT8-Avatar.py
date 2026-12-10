@@ -62,3 +62,11 @@ images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
               height=688, width=384, audio=audio, duration=10, seed=42)
 mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
 write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-INT8-Avatar-Reference.mp4", fps=24, audio_sample_rate=48000)
+
+# Enable KV-Cache compression to reduce memory.
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
+              references=[[], reference_images], reference_time_ranges=[[0.0, 5.0], [5.0, 10.0]],
+              height=688, width=384, audio=audio, duration=10, seed=42,
+              kv_compress_config=[{"method": "entropack", "target_bpp": 4.0}])
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-INT8-Avatar-Reference-EntroPack.mp4", fps=24, audio_sample_rate=48000)
