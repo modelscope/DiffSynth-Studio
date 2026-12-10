@@ -43,6 +43,8 @@ See also:
 
 - **December 10, 2026**: Ideogram 4.6 open-sourced. Support includes text-to-image and image editing inference, low VRAM inference, full training, and LoRA training for the BF16, FP8, and NF4 checkpoints. For details, please refer to the [documentation](/docs/en/Model_Details/Ideogram-4.6.md) and [example code](/examples/ideogram4_6/).
 
+- **December 10, 2026** We provide [losslessly pruned and EntroPack-quantized models](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack) for Vidu-S3, together with KV-cache compression support, drastically reducing inference VRAM: the full 10-second Avatar / Editing examples run efficiently in as little as **12 GB**, and generate faster than the original weights. See the [model card](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack) and [example code](/examples/vidu_s3/).
+
 - **December 8, 2026** Vidu-S3 open-sourced, welcome a new member to the video model family! Support includes audio-driven portrait animation (Avatar) and reference-image-guided video editing (Editing), with low VRAM inference. For details, please refer to the [documentation](/docs/en/Model_Details/Vidu-S3.md) and [example code](/examples/vidu_s3/).
 
 - **December 7, 2026** We integrated MAGI-2-preview, welcome a new member to the video model family! Support includes text-to-audio-video generation, image-to-audio-video generation, two-stage 1080p refinement, and low VRAM inference. For details, please refer to the [documentation](/docs/en/Model_Details/MAGI-2-preview.md) and [example code](/examples/magi2/).
