@@ -2,6 +2,8 @@
 
 Ideogram 4 is an image generation model open-sourced by Ideogram. DiffSynth-Studio supports inference, low VRAM inference, full training, and LoRA training for both the FP8 quantized version and the BF16 repackaged version.
 
+> The image editing model [Ideogram 4.6](Ideogram-4.6.md) is a separate model with its own pipeline and documentation.
+
 ## Installation
 
 Before performing model inference and training, please install DiffSynth-Studio first.
