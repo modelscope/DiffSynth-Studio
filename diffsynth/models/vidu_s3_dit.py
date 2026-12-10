@@ -151,11 +151,6 @@ class KV(NamedTuple):
     value: Tensor
 
 
-class ChunkKV(NamedTuple):
-    video: list[KV]
-    audio: list[KV]
-
-
 class Conditions(NamedTuple):
     reference: KV | None
     audio: KV
@@ -492,8 +487,9 @@ class ViduS3AvatarDiT(nn.Module):
         reference = self.patch_embed(reference) if reference is not None else None
         conditions, raw_audio = [], []
         for i, block in enumerate(self.vidu_blocks):
+            layer = unpack_kv([part[i] for part in self.history], self.kv_compressor)
             caption, audio, reference, condition, audio_kv = block.prepare_conditions(
-                caption, audio, reference, unpack_kv([part.audio[i] for part in self.history], self.kv_compressor),
+                caption, audio, reference, [KV(t[2], t[3]) for t in layer],
                 audio_rope, history_rope, ref_rope, reference_ids)
             conditions.append(condition)
             raw_audio.append(audio_kv)
@@ -505,12 +501,13 @@ class ViduS3AvatarDiT(nn.Module):
         tokens = self.patch_embed(video[0].permute(1, 2, 3, 0).flatten(0, 2))
         saved = []
         for i, (block, condition) in enumerate(zip(self.vidu_blocks, conditions)):
-            history = unpack_kv([part.video[i] for part in self.history], self.kv_compressor)
-            tokens, kv = block(tokens, step, condition, history, video_rope, history_rope)
+            layer = unpack_kv([part[i] for part in self.history], self.kv_compressor)
+            tokens, kv = block(tokens, step, condition, [KV(t[0], t[1]) for t in layer], video_rope, history_rope)
             if write:
-                saved.append(pack_kv(kv, self.kv_compressor))
+                audio_kv = self.raw_audio[i]
+                saved.append((kv.key, kv.value, audio_kv.key, audio_kv.value))
         if write:
-            self.history = (*self.history, ChunkKV(saved, pack_kv(self.raw_audio, self.kv_compressor)))
+            self.history = (*self.history, pack_kv(saved, self.kv_compressor))
             if len(self.history) > self.sink_chunks + self.window_chunks:
                 self.history = self.history[:self.sink_chunks] + self.history[-self.window_chunks:]
         return self.final_layer(tokens, step).reshape(frames, height, width, -1).permute(3, 0, 1, 2).unsqueeze(0)
@@ -578,7 +575,7 @@ class ViduS3EditingDiT(nn.Module):
         for block in self.vidu_blocks:
             reference, caption, condition = block.prefill_editing(reference, caption, reference_rope, reference_segment)
             conditions.append(condition)
-        self.conditions = tuple(conditions)
+        self.conditions = conditions
 
     def editing_positions(self, frames, height, width, past_frames, device, dtype):
         head_dim = self.patch_embed[0].out_features // self.num_heads

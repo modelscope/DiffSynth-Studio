@@ -2109,6 +2109,27 @@ vidu_s3_series = [
         "model_class": "diffsynth.models.vidu_s3_dit.ViduS3EditingDiTPruned",
     },
     {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/avatar_mini_official8.safetensors")
+        "model_hash": "c26ab8993ac92e410179115c4365feb8",
+        "model_name": "vidu_s3_dit",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3AvatarDiTPruned",
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "entropack_lossy_quant_int8_raw", "target_modules": ["linear_fc1", "linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"]}, {"method": "entropack_lossy_quant", "exclude_modules": ["linear_fc1", "linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "backend_config_kwargs": {"target_bpp": 8.0}}]},
+    },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/avatar_mini_official8_7bpp_v2.safetensors")
+        "model_hash": "a02c9c3629bb0dbdcc5f72fdfa5e92ab",
+        "model_name": "vidu_s3_dit",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3AvatarDiTPruned",
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "entropack_lossy_quant_int8", "target_modules": ["linear_fc1", "linear_fc2", "x_proj", "a_proj"], "backend_config_kwargs": {"target_bpp": 7.0}}, {"method": "entropack_lossy_quant_int8_raw", "target_modules": ["x_qkv", "a_qkv"]}, {"method": "entropack_lossy_quant", "exclude_modules": ["linear_fc1", "linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "backend_config_kwargs": {"target_bpp": 8.0}}]},
+    },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/editing_mini_official8.safetensors")
+        "model_hash": "8cae4609a89f1bc5c10a7ba72aedf346",
+        "model_name": "vidu_s3_dit",
+        "model_class": "diffsynth.models.vidu_s3_dit.ViduS3EditingDiTPruned",
+        "quant_config": {"load_prequantized": True, "configs": [{"method": "entropack_lossy_quant_int8_raw", "target_modules": ["linear_fc1", "linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"]}, {"method": "entropack_lossy_quant", "exclude_modules": ["linear_fc1", "linear_fc2", "x_qkv", "x_proj", "a_qkv", "a_proj"], "backend_config_kwargs": {"target_bpp": 8.0}}]},
+    },
+    {
         # Example: ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-EntroPack", origin_file_pattern="models/refiner_avatar_int8_pruned.safetensors")
         "model_hash": "13ad1a6b30226ff45255934c925e7eaa",
         "model_name": "vidu_s3_refiner",

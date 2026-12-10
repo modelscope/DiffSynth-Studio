@@ -10,7 +10,7 @@ from ..diffusion.base_pipeline import BasePipeline, PipelineUnit
 from ..diffusion.flow_match import FlowMatchScheduler
 from ..core.loader.config import ModelConfig
 from ..core.device.npu_compatible_device import get_device_type
-from ..models.vidu_s3_dit import ViduS3AvatarDiT, ChunkKV
+from ..models.vidu_s3_dit import ViduS3AvatarDiT
 from ..models.vidu_s3_moe_dit import ViduS3AvatarMoEDiT
 from ..models.vidu_s3_kvcache import build_kv_compressor, kv_tokens
 from ..models.vidu_s3_refiner import ViduS3Refiner
@@ -245,8 +245,8 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
                                      device=noise.device, dtype=torch.long)
 
         # RoPE
-        history_frames = sum(kv_tokens(p.video[0].key) for p in pipe.dit.history) // (height * width)
-        history_audio = sum(kv_tokens(p.audio[0].key) for p in pipe.dit.history)
+        history_frames = sum(kv_tokens(p[0], 0) for p in pipe.dit.history) // (height * width)
+        history_audio = sum(kv_tokens(p[0], 2) for p in pipe.dit.history)
         history_rope = video_rotary([(history_frames, height, width)], 0, head_dim, noise.device, mode="exp2")
         video_rope = video_rotary([(frames, height, width)], history_frames, head_dim, noise.device, mode="exp2")
         audio_rope = temporal_rotary(history_audio, len(dac), head_dim // 4, noise.device, mode="exp2",

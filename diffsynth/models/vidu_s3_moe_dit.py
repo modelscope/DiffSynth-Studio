@@ -501,9 +501,9 @@ class ViduS3AvatarMoEDiT(nn.Module):
                 refs = self.patch_embed(torch.cat([ref[0].permute(1, 2, 3, 0).flatten(0, 2) for ref in references]))
             caption = self.c_embed(prompt) if not self.caption_cache else None
             cached = self.history[0]
-            cached_frames = [kv_tokens(key) // (height * width) for key, _, _, _ in cached]
+            cached_frames = [kv_tokens(entry) // (height * width) for entry in cached]
             past_frames = sum(cached_frames)
-            past_audio = sum(kv_tokens(key) for _, _, key, _ in cached)
+            past_audio = sum(kv_tokens(entry, 2) for entry in cached)
             audio_length = audio.shape[-1]
             audio = self.a_embed(audio[0].T)
             pos = AvatarPositions(
@@ -524,7 +524,8 @@ class ViduS3AvatarMoEDiT(nn.Module):
             for i, (block, history) in enumerate(zip(self.vidu_blocks, self.history)):
                 x, audio, refs, caption, current = block.avatar(
                     x, audio, refs, caption, step, pos, unpack_kv(history, self.kv_compressor),
-                    caption_kv=None if caption_kv is None else caption_kv[i], caption_pending=caption_pending,
+                    caption_kv=None if caption_kv is None else caption_kv[i],
+                    caption_pending=caption_pending,
                 )
                 if commit:
                     pending.append((*history, pack_kv(current, self.kv_compressor)))
@@ -613,7 +614,7 @@ class ViduS3EditingMoEDiT(nn.Module):
         for block in self.vidu_blocks:
             refs, caption, condition = block.prefill_editing(refs, caption, reference_ropes, reference_segment)
             conditions.append(condition)
-        self.conditions = tuple(conditions)
+        self.conditions = conditions
 
     def editing_positions(self, frames, height, width, past_frames, device, dtype):
         head_dim = self.patch_embed[0].out_features // self.num_heads
