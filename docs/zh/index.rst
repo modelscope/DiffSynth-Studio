@@ -52,6 +52,7 @@
    Model_Details/DiffSynth-Music
    Model_Details/MiniMax-Music3
    Model_Details/YuE2
+   Model_Details/ACE-Music
    Model_Details/SenseNova-U1
    Model_Details/Qwen-Image-2.1
    Model_Details/FLUX.3

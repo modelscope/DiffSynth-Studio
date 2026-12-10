@@ -2132,9 +2132,47 @@ vidu_s3_series = [
     },
 ]
 
+ace_music_series = [
+    {
+        "model_hash": "5559cf1461bd181f9d98e86f2b631587",
+        "model_name": "ace_music_dit",
+        "model_class": "diffsynth.models.ace_music_dit.AceMusicFlashDiT",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.ace_music_dit.AceMusicFlashDiTStateDictConverter",
+    },
+    {
+        "model_hash": "5559cf1461bd181f9d98e86f2b631587",
+        "model_name": "ace_music_prompt_encoder",
+        "model_class": "diffsynth.models.ace_music_text_encoder.AceMusicTextEncoder",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.ace_music_text_encoder.AceMusicPromptEncoderStateDictConverter",
+    },
+    {
+        "model_hash": "5559cf1461bd181f9d98e86f2b631587",
+        "model_name": "ace_music_lyrics_encoder",
+        "model_class": "diffsynth.models.ace_music_text_encoder.AceMusicTextEncoder",
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.ace_music_text_encoder.AceMusicLyricsEncoderStateDictConverter",
+    },
+    {
+        "model_hash": "9cfd566650d24de4bda34bce5ce566fb",
+        "model_name": "ace_music_audio_decoder",
+        "model_class": "diffsynth.models.ace_music_decoder.AceMusicFlashAudioDecoder",
+        "load_checkpoint_dtype": True,
+    },
+    {
+        "model_hash": "7aa8e6f68a4809e252e3b6d99d08c6a8",
+        "model_name": "ace_music_lm",
+        "model_class": "diffsynth.models.ace_music_lm.AceMusicFlashLM",
+    },
+    {
+        "model_hash": "b395261efdf2c5b9841d7a68f8e51676",
+        "model_name": "ace_music_loop_injection",
+        "model_class": "diffsynth.models.ace_music_lm.LoopInjection",
+    },
+]
+
+
 MODEL_CONFIGS = (
     stable_diffusion_xl_series + stable_diffusion_series + qwen_image_series + qwen_video_edit_series + wan_series + flux_series + flux2_series + ernie_image_series
     + z_image_series + ltx2_series + anima_series + mova_series + joyai_image_series + boogu_image_series + ace_step_series + hidream_o1_image_series
     + image_metrics_series + ideogram4_series + krea2_series + lingbot_video_series + minimax_h3_series + minimax_music3_series + sensenova_u1_series
-    + yue2_series + qwen_image_21_series + flux3_series + moss_image_series + fibo_series + minimax_h3_image_series + hiuni_series + ming_image_series + magi2_series + vidu_s3_series
+    + yue2_series + qwen_image_21_series + flux3_series + moss_image_series + fibo_series + minimax_h3_image_series + hiuni_series + ming_image_series + magi2_series + vidu_s3_series + ace_music_series
 )
