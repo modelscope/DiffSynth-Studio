@@ -173,6 +173,7 @@ if __name__ == "__main__":
         align_at_sigma_zero=args.opd_align_at_sigma_zero,
         model_paths=args.model_paths,
         model_id_with_origin_paths=args.model_id_with_origin_paths,
+        extra_model_config_file=args.extra_model_config_file,
         tokenizer_path=args.tokenizer_path,
         trainable_models=args.trainable_models,
         lora_base_model=args.lora_base_model,

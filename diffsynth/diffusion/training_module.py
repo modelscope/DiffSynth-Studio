@@ -233,7 +233,8 @@ class DiffusionTrainingModule(torch.nn.Module):
             print(f"No quant option matches `{model_string}`. This model is loaded without quantization. Parsed quant options: {({key: config.method for key, config in quant_map.items()})}.")
         return quant_config
 
-    def parse_model_configs(self, model_paths, model_id_with_origin_paths, fp8_models=None, offload_models=None, quant_options=None, device="cpu"):
+    def parse_model_configs(self, model_paths, model_id_with_origin_paths, fp8_models=None, offload_models=None, quant_options=None, device="cpu", extra_model_config_file=None):
+        self.register_extra_model_config(extra_model_config_file)
         fp8_models = [] if fp8_models is None else fp8_models.split(",")
         offload_models = [] if offload_models is None else offload_models.split(",")
         quant_map = self.parse_quant_options(quant_options)
@@ -267,11 +268,23 @@ class DiffusionTrainingModule(torch.nn.Module):
             return ModelConfig(path=model_id_with_origin_path)
         else:
             if ":" not in model_id_with_origin_path:
-                raise ValueError(f"Failed to parse model config: {model_id_with_origin_path}. This is neither a valid path nor in the format of `model_id/origin_file_pattern`.")
+                raise ValueError(f"Failed to parse model config: {model_id_with_origin_path}. This is neither a valid path nor in the format of `model_id:origin_file_pattern`.")
             split_id = model_id_with_origin_path.rfind(":")
             model_id = model_id_with_origin_path[:split_id]
             origin_file_pattern = model_id_with_origin_path[split_id + 1:]
             return ModelConfig(model_id=model_id, origin_file_pattern=origin_file_pattern)
+
+
+    def register_extra_model_config(self, extra_model_config_file):
+        if extra_model_config_file is None:
+            return
+        for file in extra_model_config_file.split(","):
+            extra_model_config = self.parse_path_or_model_id(file)
+            if extra_model_config.path is not None:
+                extra_model_config.config_file = extra_model_config.path
+            else:
+                extra_model_config.origin_config_file = extra_model_config.origin_file_pattern
+            extra_model_config.register_model()
 
 
     def auto_detect_lora_target_modules(
