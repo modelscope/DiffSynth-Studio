@@ -2,7 +2,9 @@ import torch, os, argparse, accelerate
 from diffsynth.core import UnifiedDataset
 from diffsynth.core.data.operators import LoadAudioWithTorchaudio, ToAbsolutePath
 from diffsynth.utils.data.minimax_h3 import MiniMaxH3ReferenceLoader
-from diffsynth.pipelines.minimax_h3_audio_video import MiniMaxH3Pipeline, ModelConfig
+from diffsynth.pipelines.minimax_h3_audio_video import (
+    MiniMaxH3Pipeline, MiniMaxH3Unit_PackedSequenceBuilder, ModelConfig,
+)
 from diffsynth.diffusion import *
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
@@ -32,10 +34,16 @@ class MiniMaxH3TrainingModule(DiffusionTrainingModule):
         audio_loss_weight=1.0,
         device="cpu",
         task="sft",
+        condition_dropout_prob=0.0,
     ):
         super().__init__()
         if training_cfg_scale < 1.0:
             raise ValueError("training_cfg_scale must be at least 1.0")
+        if not 0.0 <= condition_dropout_prob < 1.0:
+            raise ValueError("condition_dropout_prob must be in [0, 1)")
+        if condition_dropout_prob and training_cfg_scale != 1.0:
+            raise ValueError("Condition dropout requires --training_cfg_scale 1")
+        self.condition_dropout_prob = condition_dropout_prob
         self.training_cfg_scale = training_cfg_scale
         self.audio_loss_weight = audio_loss_weight
         # Load models
@@ -49,8 +57,13 @@ class MiniMaxH3TrainingModule(DiffusionTrainingModule):
             task, self.pipe, trainable_models, lora_base_model,
             remove_unnecessary_params=True,
             force_remove_params_shared=("video_latents", "audio_latents"),
-            force_remove_params_nega=("prompt_embeds", "text_token_tags", "packed") if training_cfg_scale == 1.0 else (),
+            force_remove_params_nega=("prompt_embeds", "text_token_tags", "packed")
+            if training_cfg_scale == 1.0 and not condition_dropout_prob else (),
         )
+        if condition_dropout_prob and task == "sft:data_process" and not any(
+            isinstance(unit, MiniMaxH3Unit_PackedSequenceBuilder) for unit in self.pipe.units
+        ):
+            raise ValueError("Cached condition dropout requires prompt encoding and sequence packing in data processing.")
         self.resume_from_checkpoint(resume_from_checkpoint, remove_prefix_in_ckpt)
         # Training mode
         self.switch_pipe_to_training_mode(
@@ -139,10 +152,36 @@ class MiniMaxH3TrainingModule(DiffusionTrainingModule):
     def forward(self, data, inputs=None):
         if inputs is None: inputs = self.get_pipeline_inputs(data)
         inputs = self.transfer_data_to_device(inputs, self.pipe.device, self.pipe.torch_dtype)
+        drop_conditions = (
+            self.condition_dropout_prob > 0.0
+            and self.task != "sft:data_process"
+            and torch.rand(()).item() < self.condition_dropout_prob
+        )
+        if self.condition_dropout_prob and self.task == "sft:train" and not inputs[2].get("drop_conditions"):
+            raise ValueError(
+                "This cache lacks the reference-free branch. Rebuild it with "
+                "--condition_dropout_prob set to the same nonzero value."
+            )
+        if drop_conditions and self.task == "sft":
+            inputs_shared, inputs_posi, inputs_nega = inputs
+            inputs_shared = {
+                **inputs_shared, "references": None, "keyframes": None, "keyframe_indices": None,
+                "text_embedding": None, "control_video": None,
+            }
+            inputs = inputs_shared, {**inputs_posi, "prompt": " "}, inputs_nega
+
         for unit in self.pipe.units:
             inputs = self.pipe.unit_runner(unit, self.pipe, *inputs)
-        loss = self.task_to_loss[self.task](self.pipe, *inputs)
-        return loss
+            if (
+                self.condition_dropout_prob and self.task == "sft:data_process"
+                and isinstance(unit, MiniMaxH3Unit_PackedSequenceBuilder)
+            ):
+                inputs_shared, inputs_posi, _ = inputs
+                inputs = inputs_shared, inputs_posi, self.pipe.build_reference_free_branch(inputs_shared)
+        if drop_conditions and self.task == "sft:train":
+            inputs_shared, _, inputs_nega = inputs
+            inputs = inputs_shared, inputs_nega, {}
+        return self.task_to_loss[self.task](self.pipe, *inputs)
 
 
 def minimax_h3_parser():
@@ -153,6 +192,10 @@ def minimax_h3_parser():
     parser.add_argument("--initialize_model_on_cpu", default=False, action="store_true", help="Whether to initialize models on CPU.")
     parser.add_argument("--silent_on_missing_audio", default=False, action="store_true", help="Whether to use silent audio as a fallback when no audio track is present in the video data.")
     parser.add_argument("--training_cfg_scale", type=float, default=1.0, help="Inverse-CFG scale for preserving MiniMax-H3 guidance distillation during fine-tuning. Values greater than 1 enable a no-grad unconditional branch; 1 keeps the standard flow-matching loss.")
+    parser.add_argument(
+        "--condition_dropout_prob", type=float, default=0.0,
+        help="Probability of using a blank prompt and dropping reference and control conditions for standard CFG training.",
+    )
     parser.add_argument("--audio_loss_weight", type=float, default=1.0, help="Weight of the audio term in the MiniMax-H3 loss. 1 keeps video and audio equally weighted; 0 trains on the video term only while the audio stream is still noised and forwarded.")
     return parser
 
@@ -229,6 +272,7 @@ if __name__ == "__main__":
         remove_prefix_in_ckpt=args.remove_prefix_in_ckpt,
         silent_on_missing_audio=args.silent_on_missing_audio,
         training_cfg_scale=args.training_cfg_scale,
+        condition_dropout_prob=args.condition_dropout_prob,
         audio_loss_weight=args.audio_loss_weight,
         task=args.task,
         device="cpu" if (args.initialize_model_on_cpu or args.enable_model_cpu_offload) else accelerator.device,
