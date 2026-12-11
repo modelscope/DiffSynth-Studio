@@ -50,3 +50,8 @@ reference_images = [
 ]
 images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42)
 write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-Editing.mp4", fps=24)
+
+# Enable KV-Cache compression to reduce memory.
+images = pipe(prompt=prompt, video=video, reference_images=reference_images, height=624, width=416, seed=42,
+              kv_compress_config=[{"method": "entropack", "target_bpp": 4.0}])
+write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu-S3-Mini-Editing-EntroPack.mp4", fps=24)

@@ -1,5 +1,6 @@
 import os
 os.environ["DIFFSYNTH_ATTENTION_IMPLEMENTATION"] = "sage_attention_8bit"
+os.environ["DIFFSYNTH_PREFETCH_DEPTH"] = "1"  # Prefetch one layer of weights ahead.
 
 import json
 import torch
@@ -26,7 +27,7 @@ def load_timeline(path):
 
 pipe = ViduS3AvatarPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
-    vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 20,
+    vram_limit=torch.cuda.mem_get_info("cuda")[1] / (1024 ** 3) - 20,  # lower this value if oom occurs
     model_configs=[
         ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Repackage", origin_file_pattern="avatar-pro/quantized/model-*.safetensors", **vram_config),
         ModelConfig(model_id="GensPI/Vidu-S3", origin_file_pattern="refiner/avatar/quantized/model-*.safetensors", **vram_config),
@@ -43,6 +44,8 @@ dataset_snapshot_download(
     local_dir="data/diffsynth_example_dataset",
     allow_file_pattern="vidu_s3/Vidu-S3-Pro-W4A8-Avatar/*",
 )
+
+# Speech-driven avatar.
 prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-W4A8-Avatar/avatar_example_prompt.json")
 first_frame = Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-W4A8-Avatar/avatar_example_image.png")
 audio, sample_rate = read_audio("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-W4A8-Avatar/avatar_example_audio.wav", resample=True, resample_rate=48000)
@@ -50,3 +53,27 @@ audio = convert_to_stereo(audio).unsqueeze(0)
 images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, height=688, width=384, audio=audio, duration=10, seed=42)
 mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
 write_video_audio(images, mux_audio[0], "video_Vidu-S3-Pro-W4A8-Avatar.mp4", fps=24, audio_sample_rate=48000)
+
+# Silent audio: motion driven by prompt only.
+prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-W4A8-Avatar/avatar_prompt_silent.json")
+silent_audio = torch.zeros_like(audio)
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame, height=688, width=384, audio=silent_audio, duration=10, seed=42)
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), silent_audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Pro-W4A8-Avatar-Silent.mp4", fps=24, audio_sample_rate=48000)
+
+# Speech-driven avatar with a reference image.
+prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-W4A8-Avatar/avatar_prompt_reference.json")
+reference_images = [Image.open("data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pro-W4A8-Avatar/plush_bear.png")]
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
+              references=[[], reference_images], reference_time_ranges=[[0.0, 5.0], [5.0, 10.0]],
+              height=688, width=384, audio=audio, duration=10, seed=42)
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Pro-W4A8-Avatar-Reference.mp4", fps=24, audio_sample_rate=48000)
+
+# Enable KV-Cache compression to reduce memory.
+images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
+              references=[[], reference_images], reference_time_ranges=[[0.0, 5.0], [5.0, 10.0]],
+              height=688, width=384, audio=audio, duration=10, seed=42,
+              kv_compress_config=[{"method": "entropack", "target_bpp": 4.0}])
+mux_audio = torch.cat([torch.zeros(1, 2, 2000), audio], dim=-1)[..., :len(images) * 2000]
+write_video_audio(images, mux_audio[0], "video_Vidu-S3-Pro-W4A8-Avatar-Reference-EntroPack.mp4", fps=24, audio_sample_rate=48000)

@@ -214,7 +214,7 @@ Pinned memory is resident and non-swappable, occupying the corresponding host me
 
 With streaming offload (dynamic VRAM management or Disk Offload), the framework can copy upcoming modules' weights to the GPU ahead of time on a background worker, overlapping with the current module's compute to hide weight-transfer time. Prefetch applies to both CPU Offload and Disk Offload (disk reads also run on the background worker). Two environment variables control it:
 
-* `DIFFSYNTH_PREFETCH_DEPTH`: prefetch depth (how many modules to prefetch ahead), default `1`; set `0` to disable. A larger depth keeps more in-flight replicas and uses more GPU memory.
+* `DIFFSYNTH_PREFETCH_DEPTH`: prefetch depth (how many modules to prefetch ahead), default `0` (disabled); set a positive integer to enable. A larger depth keeps more in-flight replicas and uses more GPU memory.
 * `DIFFSYNTH_PREFETCH_MIN_BYTES`: minimum own-weight byte size for a module to be prefetched, default `67108864` (64 MiB); smaller modules are copied synchronously.
 
 See [Environment Variables](./Environment_Variables.md).

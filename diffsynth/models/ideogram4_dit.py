@@ -13,6 +13,7 @@ from ..core.quant import QuantBackend, BackendConfig, register_quant_backend, re
 
 LLM_TOKEN_INDICATOR = 3
 OUTPUT_IMAGE_INDICATOR = 2
+INPUT_IMAGE_LATENT_INDICATOR = 5
 IMAGE_POSITION_OFFSET = 65536
 QWEN3_VL_ACTIVATION_LAYERS = (0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 35)
 
@@ -267,9 +268,10 @@ class Ideogram4TransformerBlock(nn.Module):
         num_heads: int,
         norm_eps: float,
         adanln_dim: int,
+        attention_cls: type = Ideogram4Attention,
     ) -> None:
         super().__init__()
-        self.attention = Ideogram4Attention(hidden_size, num_heads, eps=1e-5)
+        self.attention = attention_cls(hidden_size, num_heads, eps=1e-5)
         self.feed_forward = Ideogram4MLP(hidden_size, intermediate_size)
 
         self.attention_norm1 = Ideogram4RMSNorm(hidden_size, eps=norm_eps)
@@ -356,7 +358,7 @@ class Ideogram4DiT(nn.Module):
 
     _repeated_blocks = ["Ideogram4TransformerBlock"]
 
-    def __init__(self, config: Ideogram4Config | dict = None, **kwargs) -> None:
+    def __init__(self, config: Ideogram4Config | dict = None, attention_cls: type = Ideogram4Attention, **kwargs) -> None:
         super().__init__()
         if config is None:
             config = Ideogram4Config()
@@ -389,6 +391,7 @@ class Ideogram4DiT(nn.Module):
                     num_heads=config.num_heads,
                     norm_eps=config.norm_eps,
                     adanln_dim=config.adanln_dim,
+                    attention_cls=attention_cls,
                 )
                 for _ in range(config.num_layers)
             ]
