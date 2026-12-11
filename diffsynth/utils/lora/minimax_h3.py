@@ -1,11 +1,91 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import partial, wraps
+import torch
+
+from ...core.distributed import current_sequence_parallel_state, parallel_context
+from ...core.loader.file import load_state_dict
 from ..state_dict_converters.minimax_h3_dit import minimax_h3_diffusers_parameter_name
 from .general import GeneralLoRALoader
-import torch
+
+
+_codecopsd_reference_rows = ContextVar("codecopsd_reference_rows", default=(None, None))
 
 
 class MiniMaxH3LoRALoader(GeneralLoRALoader):
     def __init__(self, device="cpu", torch_dtype=torch.float32):
         super().__init__(device=device, torch_dtype=torch_dtype)
+
+    def load_codecopsd(self, module, lora_config, alpha=1):
+        if isinstance(lora_config, str):
+            path = lora_config
+        else:
+            lora_config.download_if_necessary()
+            path = lora_config.path
+        state_dict = load_state_dict(path, torch_dtype=self.torch_dtype, device=self.device)
+        converted = MiniMaxH3LoRAConverter.align_codecopsd_to_diffsynth_format(state_dict, alpha)
+        hooks = {}
+        for name, factors in converted.items():
+            projection = module.get_submodule(name)
+            head_dim = module.get_submodule(name.removesuffix(".qkv_proj")).head_dim if name.endswith(".qkv_proj") else None
+            hooks[projection] = partial(self._add_codecopsd_residual, model=module, factors=factors, head_dim=head_dim)
+        for projection, hook in hooks.items():
+            projection.register_forward_hook(hook)
+
+    @classmethod
+    def wrap_model_fn(cls, model_fn):
+        if getattr(model_fn, "_codecopsd_wrapped", False):
+            return model_fn
+
+        @wraps(model_fn)
+        def wrapped(*args, **kwargs):
+            anchor = kwargs.get("ref_visual_anchor")
+            if not kwargs.get("codecopsd") or anchor is None:
+                return model_fn(*args, **kwargs)
+            ref_rows = kwargs["packed"]["img_pos"][:len(anchor)]
+            with cls.codecopsd_reference_rows(kwargs["dit"], ref_rows):
+                return model_fn(*args, **kwargs)
+
+        wrapped._codecopsd_wrapped = True
+        return wrapped
+
+    @staticmethod
+    @contextmanager
+    def codecopsd_reference_rows(model, positions):
+        token = _codecopsd_reference_rows.set((model, positions))
+        try:
+            yield
+        finally:
+            _codecopsd_reference_rows.reset(token)
+
+    @staticmethod
+    def _add_codecopsd_residual(module, args, output, *, model, factors, head_dim):
+        active_model, positions = _codecopsd_reference_rows.get()
+        if active_model is not model:
+            return
+        x = args[0]
+        if current_sequence_parallel_state() is not None:
+            shard_size = x.shape[0]
+            positions = positions - parallel_context.get_sequence_rank() * shard_size
+            positions = positions[(positions >= 0) & (positions < shard_size)]
+        if positions.numel() == 0:
+            return
+        rows = x.index_select(0, positions)
+        deltas = []
+        for pair in factors:
+            if pair is None:
+                deltas.append(None)
+            else:
+                down, up, scale = pair
+                deltas.append(((rows @ down.to(rows).T) @ up.to(rows).T) * scale)
+        if head_dim is None:
+            delta = deltas[0]
+        else:
+            shape = (len(rows), module.out_features // (3 * head_dim), head_dim)
+            qkv = [rows.new_zeros(shape) if value is None else value.reshape(shape) for value in deltas]
+            delta = torch.stack(qkv, dim=-2).flatten(1)
+        output.index_copy_(0, positions, output.index_select(0, positions) + delta)
+        return output
 
     @staticmethod
     def is_lightx2v_format(state_dict):
@@ -208,4 +288,31 @@ class MiniMaxH3LoRAConverter:
                 up, gate = weight.chunk(2, dim=0)
                 weight = torch.cat((gate, up), dim=0)
             converted[name] = weight
+        return converted
+
+    @staticmethod
+    def align_codecopsd_to_diffsynth_format(state_dict, alpha):
+        converted, qkv = {}, {}
+        projections = {
+            "attn.to_out.0": "attn.out_proj",
+            "ff.net.0.proj": "mlp.fc1",
+            "ff.net.2": "mlp.fc2",
+        }
+        for key, down in state_dict.items():
+            if not key.endswith(".lora_A.weight"):
+                continue
+            source = key.removesuffix(".lora_A.weight")
+            _, block_id, projection = source.split(".", 2)
+            up = state_dict[source + ".lora_B.weight"]
+            if projection in ("attn.to_q", "attn.to_k", "attn.to_v"):
+                target = f"blocks.{block_id}.attn.qkv_proj"
+                qkv.setdefault(target, {})[projection] = (down, up, alpha)
+            else:
+                target = f"blocks.{block_id}.{projections[projection]}"
+                if projection == "ff.net.0.proj":
+                    up, gate = up.chunk(2, dim=0)
+                    up = torch.cat((gate, up), dim=0)
+                converted[target] = ((down, up, alpha),)
+        for target, pairs in qkv.items():
+            converted[target] = tuple(pairs.get(f"attn.to_{name}") for name in "qkv")
         return converted
