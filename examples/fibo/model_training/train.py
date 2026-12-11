@@ -11,7 +11,7 @@ from diffsynth.pipelines.fibo import FiboPipeline, ModelConfig
 class FiboTrainingModule(DiffusionTrainingModule):
     def __init__(
         self,
-        model_paths=None, model_id_with_origin_paths=None,
+        model_paths=None, model_id_with_origin_paths=None, extra_model_config_file=None,
         processor_path=None, font_path=None,
         trainable_models=None,
         lora_base_model=None, lora_target_modules="", lora_rank=32, lora_checkpoint=None,
@@ -30,7 +30,7 @@ class FiboTrainingModule(DiffusionTrainingModule):
         super().__init__()
         # Load models
         model_configs = self.parse_model_configs(
-            model_paths, model_id_with_origin_paths, fp8_models=fp8_models,
+            model_paths, model_id_with_origin_paths, extra_model_config_file=extra_model_config_file, fp8_models=fp8_models,
             offload_models=offload_models, quant_options=quant_options, device=device,
         )
         processor_config = self.parse_path_or_model_id(
@@ -130,6 +130,7 @@ if __name__ == "__main__":
     model = FiboTrainingModule(
         model_paths=args.model_paths,
         model_id_with_origin_paths=args.model_id_with_origin_paths,
+        extra_model_config_file=args.extra_model_config_file,
         processor_path=args.processor_path,
         font_path=args.font_path,
         trainable_models=args.trainable_models,
