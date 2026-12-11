@@ -1,0 +1,278 @@
+{
+  "last_node_id": 14,
+  "last_link_id": 17,
+  "nodes": [
+    {
+      "id": 14,
+      "type": "MarkdownNote",
+      "pos": [20, 0],
+      "size": [700, 285],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Getting Started",
+      "properties": {},
+      "widgets_values": [
+        "## This workflow requires the **DiffSynth-ComfyUI** custom node pack.\n\n 1. Open ComfyUI Manager, search for **DiffSynth-ComfyUI**, and click **Install** or **Update**.\n 2. Restart ComfyUI and reopen this workflow.\n 3. Set the prompts in **Generate Image** and **Edit Generated Image**, then click **Run**. The generated image feeds the editing node.\n\n### Multiple reference images\n\nUpload each reference in its own **Load Image** node and connect them to **Batch Images** in prompt order. Connect the batch to `edit_image` on **Edit Generated Image**, replacing the generated-image link. Refer to them as image 1, image 2, and so on. Connect the first uploaded image to **Get Image Size** to use its dimensions.\n\n### [Installation guide](https://github.com/modelscope/DiffSynth-ComfyUI#installation) · [Quick start](https://github.com/modelscope/DiffSynth-ComfyUI#quick-start)"
+      ],
+      "color": "#354d69",
+      "bgcolor": "#1d2a3a"
+    },
+    {
+      "id": 1,
+      "type": "DiffSynthVRAMConfig",
+      "pos": [20, 410],
+      "size": {"0": 280, "1": 230},
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [{"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "links": [1, 2, 3], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthVRAMConfig"},
+      "widgets_values": ["cpu", "bfloat16", "cpu", "bfloat16", "cuda", "bfloat16", "cuda", "bfloat16"]
+    },
+    {
+      "id": 2,
+      "type": "DiffSynthVRAMLimit",
+      "pos": [20, 740],
+      "size": {"0": 240, "1": 100},
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [{"name": "vram_limit", "type": "DIFFSYNTH_VRAM_LIMIT", "links": [9], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthVRAMLimit"},
+      "widgets_values": ["cuda", 0.5]
+    },
+    {
+      "id": 3,
+      "type": "DiffSynthModelConfig",
+      "pos": [420, 410],
+      "size": {"0": 320, "1": 205},
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": 1},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [{"name": "model_config", "type": "DIFFSYNTH_MODEL_CONFIG", "links": [4], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["ideogram-ai/Ideogram-4.6-dev", "transformer/diffusion_pytorch_model*.safetensors"],
+      "title": "Transformer"
+    },
+    {
+      "id": 4,
+      "type": "DiffSynthModelConfig",
+      "pos": [420, 675],
+      "size": {"0": 320, "1": 205},
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": 2},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [{"name": "model_config", "type": "DIFFSYNTH_MODEL_CONFIG", "links": [5], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["ideogram-ai/Ideogram-4.6-dev", "text_encoder/model.safetensors"],
+      "title": "Text Encoder"
+    },
+    {
+      "id": 5,
+      "type": "DiffSynthModelConfig",
+      "pos": [420, 940],
+      "size": {"0": 320, "1": 205},
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": 3},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [{"name": "model_config", "type": "DIFFSYNTH_MODEL_CONFIG", "links": [6], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["ideogram-ai/Ideogram-4.6-dev", "vae/diffusion_pytorch_model.safetensors"],
+      "title": "VAE"
+    },
+    {
+      "id": 6,
+      "type": "DiffSynthMergeModelConfigs",
+      "pos": [800, 410],
+      "size": {"0": 280, "1": 215},
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {"name": "model_config_1", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 4},
+        {"name": "model_config_2", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 5},
+        {"name": "model_config_3", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 6},
+        {"name": "model_config_4", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_5", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_6", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_7", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null},
+        {"name": "model_config_8", "type": "DIFFSYNTH_MODEL_CONFIG", "link": null}
+      ],
+      "outputs": [{"name": "model_configs", "type": "DIFFSYNTH_MODEL_CONFIG_LIST", "links": [7], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthMergeModelConfigs"},
+      "widgets_values": []
+    },
+    {
+      "id": 7,
+      "type": "DiffSynthModelConfig",
+      "pos": [1140, 410],
+      "size": {"0": 320, "1": 205},
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {"name": "vram_config", "type": "DIFFSYNTH_VRAM_CONFIG", "link": null},
+        {"name": "quant_config", "type": "DIFFSYNTH_QUANT_CONFIG", "link": null}
+      ],
+      "outputs": [{"name": "model_config", "type": "DIFFSYNTH_MODEL_CONFIG", "links": [8], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthModelConfig"},
+      "widgets_values": ["ideogram-ai/Ideogram-4.6-dev", "tokenizer/"],
+      "title": "Tokenizer"
+    },
+    {
+      "id": 8,
+      "type": "DiffSynthIdeogram46Loader",
+      "pos": [1560, 410],
+      "size": {"0": 340, "1": 200},
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {"name": "model_configs", "type": "DIFFSYNTH_MODEL_CONFIG_LIST", "link": 7},
+        {"name": "tokenizer_config", "type": "DIFFSYNTH_MODEL_CONFIG", "link": 8},
+        {"name": "vram_limit", "type": "DIFFSYNTH_VRAM_LIMIT", "link": 9}
+      ],
+      "outputs": [{"name": "pipe", "type": "DIFFSYNTH_PIPE", "links": [10, 13], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthIdeogram46Loader"},
+      "widgets_values": ["bfloat16", "cuda"]
+    },
+    {
+      "id": 9,
+      "type": "DiffSynthIdeogram46Inference",
+      "pos": [2000, 410],
+      "size": {"0": 380, "1": 510},
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {"name": "pipe", "type": "DIFFSYNTH_PIPE", "link": 10},
+        {"name": "edit_image", "type": "IMAGE", "link": null},
+        {"name": "input_image", "type": "IMAGE", "link": null}
+      ],
+      "outputs": [{"name": "image", "type": "IMAGE", "links": [11, 12, 14], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthIdeogram46Inference"},
+      "widgets_values": [
+        "{\n  \"high_level_description\": \"A ginger cat wearing a tiny purple wizard hat, sitting on a stack of old books and reading a spellbook in a candle-lit attic.\",\n  \"style_description\": {\n    \"aesthetics\": \"warm, cozy, whimsical, storybook illustration\",\n    \"lighting\": \"candle light, soft orange glow, deep shadows\",\n    \"medium\": \"digital painting\"\n  },\n  \"compositional_deconstruction\": {\n    \"background\": \"A dusty attic at night, wooden beams and shelves of spellbooks, floating dust in the candle light.\",\n    \"elements\": [\n      {\"type\": \"obj\", \"bbox\": [300, 300, 724, 900], \"desc\": \"A fluffy ginger cat with bright green eyes, wearing a small purple wizard hat with golden stars, looking down at an open spellbook.\"},\n      {\"type\": \"obj\", \"bbox\": [420, 700, 604, 860], \"desc\": \"An open leather spellbook with glowing runes on its pages.\"}\n    ]\n  }\n}",
+        42,
+        "fixed",
+        12,
+        1024,
+        1024,
+        "",
+        1.0,
+        1.0
+      ],
+      "title": "Generate Image"
+    },
+    {
+      "id": 10,
+      "type": "SaveImage",
+      "pos": [2440, 410],
+      "size": {"0": 320, "1": 150},
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [{"name": "images", "type": "IMAGE", "link": 11}],
+      "outputs": [],
+      "properties": {"Node name for S&R": "SaveImage"},
+      "widgets_values": ["DiffSynth/general_ideogram4_6_dev"],
+      "title": "Save Generated Image"
+    },
+    {
+      "id": 11,
+      "type": "GetImageSize",
+      "pos": [2440, 620],
+      "size": {"0": 300, "1": 130},
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [{"name": "image", "type": "IMAGE", "link": 12}],
+      "outputs": [
+        {"name": "width", "type": "INT", "links": [16], "slot_index": 0},
+        {"name": "height", "type": "INT", "links": [15], "slot_index": 1},
+        {"name": "batch_size", "type": "INT", "links": [], "slot_index": 2}
+      ],
+      "properties": {"Node name for S&R": "GetImageSize"},
+      "widgets_values": []
+    },
+    {
+      "id": 12,
+      "type": "DiffSynthIdeogram46Inference",
+      "pos": [2000, 980],
+      "size": {"0": 380, "1": 435},
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {"name": "pipe", "type": "DIFFSYNTH_PIPE", "link": 13},
+        {"name": "edit_image", "type": "IMAGE", "link": 14},
+        {"name": "input_image", "type": "IMAGE", "link": null},
+        {"name": "height", "type": "INT", "link": 15, "widget": {"name": "height"}},
+        {"name": "width", "type": "INT", "link": 16, "widget": {"name": "width"}}
+      ],
+      "outputs": [{"name": "image", "type": "IMAGE", "links": [17], "slot_index": 0}],
+      "properties": {"Node name for S&R": "DiffSynthIdeogram46Inference"},
+      "widgets_values": ["change the wizard hat to deep red, keep everything else the same", 42, "fixed", 12, 1024, 1024, "", 1.0, 1.0],
+      "title": "Edit Generated Image"
+    },
+    {
+      "id": 13,
+      "type": "SaveImage",
+      "pos": [2440, 980],
+      "size": {"0": 320, "1": 150},
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [{"name": "images", "type": "IMAGE", "link": 17}],
+      "outputs": [],
+      "properties": {"Node name for S&R": "SaveImage"},
+      "widgets_values": ["DiffSynth/general_ideogram4_6_dev_edit"],
+      "title": "Save Edited Image"
+    }
+  ],
+  "links": [
+    [1, 1, 0, 3, 0, "DIFFSYNTH_VRAM_CONFIG"],
+    [2, 1, 0, 4, 0, "DIFFSYNTH_VRAM_CONFIG"],
+    [3, 1, 0, 5, 0, "DIFFSYNTH_VRAM_CONFIG"],
+    [4, 3, 0, 6, 0, "DIFFSYNTH_MODEL_CONFIG"],
+    [5, 4, 0, 6, 1, "DIFFSYNTH_MODEL_CONFIG"],
+    [6, 5, 0, 6, 2, "DIFFSYNTH_MODEL_CONFIG"],
+    [7, 6, 0, 8, 0, "DIFFSYNTH_MODEL_CONFIG_LIST"],
+    [8, 7, 0, 8, 1, "DIFFSYNTH_MODEL_CONFIG"],
+    [9, 2, 0, 8, 2, "DIFFSYNTH_VRAM_LIMIT"],
+    [10, 8, 0, 9, 0, "DIFFSYNTH_PIPE"],
+    [11, 9, 0, 10, 0, "IMAGE"],
+    [12, 9, 0, 11, 0, "IMAGE"],
+    [13, 8, 0, 12, 0, "DIFFSYNTH_PIPE"],
+    [14, 9, 0, 12, 1, "IMAGE"],
+    [15, 11, 1, 12, 3, "INT"],
+    [16, 11, 0, 12, 4, "INT"],
+    [17, 12, 0, 13, 0, "IMAGE"]
+  ],
+  "groups": [
+    {"title": "VRAM/Quantization Config", "bounding": [0, 320, 320, 540], "color": "#88aACC", "font_size": 24, "flags": {}},
+    {"title": "Model Config", "bounding": [400, 320, 1080, 845], "color": "#CC88AA", "font_size": 24, "flags": {}},
+    {"title": "Loader", "bounding": [1540, 320, 380, 310], "color": "#aACC88", "font_size": 24, "flags": {}},
+    {"title": "Inference", "bounding": [1980, 320, 800, 1115], "color": "#CCAA88", "font_size": 24, "flags": {}}
+  ],
+  "config": {},
+  "extra": {"ds": {"scale": 0.45, "offset": [30, 110]}},
+  "version": 0.4
+}

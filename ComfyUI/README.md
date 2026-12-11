@@ -48,6 +48,7 @@ Select a model below to explore its available workflows. Workflows with NF4 and 
 | HiDream-O1-Image | [Image](./general_hidream_o1_image.json) |
 | HiUni | [Text-to-Image](./general_hiuni.json) |
 | Ideogram 4 | [FP8](./general_ideogram4_fp8.json) |
+| Ideogram 4.6 | [Dev BF16](./general_ideogram4_6_dev.json) |
 | JoyAI-Image | [Edit](./general_joyai_image_edit.json) |
 | Krea 2 | [Raw](./general_krea2_raw.json) · [Turbo](./general_krea2_turbo.json) |
 | Ming-Image-0.2-Design | [Text-to-Image](./general_ming_image_0_2_design.json) |
@@ -65,9 +66,11 @@ Select a model below to explore its available workflows. Workflows with NF4 and 
 | --- | --- |
 | LingBot-Video | [Text-to-Video](./general_lingbot_video_t2v.json) |
 | LTX-2 | [Two-Stage](./general_ltx2_t2av_two_stage.json) · [2.3 Two-Stage](./general_ltx2_3_t2av_two_stage.json) |
+| MAGI-2-Preview | [Audio-Video Generation](./general_magi2_preview.json) |
 | MiniMax-H3 | [FL2VA](./general_minimax_h3_fl2va.json) · [FL2VA EntroPack](./general_minimax_h3_fl2va_entropack.json) · [Ref2VA](./general_minimax_h3_ref2va.json) · [Ref2VA EntroPack](./general_minimax_h3_ref2va_entropack.json) · [Pruned NF4](./featured_minimax_h3_prund_nf4.json) |
 | MOVA | [360P Image-to-Audio-Video](./general_mova_360p_i2av.json) |
 | Qwen-Video-Edit | [Video Editing](./general_qwen_video_edit.json) |
+| Vidu-S3 Mini | [Avatar](./general_vidu_s3_mini_avatar.json) · [Avatar EntroPack](./general_vidu_s3_mini_avatar_entropack.json) · [Editing](./general_vidu_s3_mini_editing.json) · [Editing EntroPack](./general_vidu_s3_mini_editing_entropack.json) |
 | Wan | [Text-to-Video 1.3B](./general_wan_video_t2v_1_3b.json) · [Text-to-Video 14B](./general_wan_video_t2v_14b.json) · [Fun A14B Control](./general_wan_video_fun_a14b_control.json) |
 
 ### Audio Generation
