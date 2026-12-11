@@ -49,6 +49,7 @@
 | HiDream-O1-Image | [图像生成](./general_hidream_o1_image.json) |
 | HiUni | [文生图](./general_hiuni.json) |
 | Ideogram 4 | [FP8](./general_ideogram4_fp8.json) |
+| Ideogram 4.6 | [Dev BF16](./general_ideogram4_6_dev.json) |
 | JoyAI-Image | [图像编辑](./general_joyai_image_edit.json) |
 | Krea 2 | [Raw](./general_krea2_raw.json) · [Turbo](./general_krea2_turbo.json) |
 | Ming-Image-0.2-Design | [文生图](./general_ming_image_0_2_design.json) |
@@ -66,9 +67,11 @@
 | --- | --- |
 | LingBot-Video | [文生视频](./general_lingbot_video_t2v.json) |
 | LTX-2 | [双阶段生成](./general_ltx2_t2av_two_stage.json) · [2.3 双阶段生成](./general_ltx2_3_t2av_two_stage.json) |
+| MAGI-2-Preview | [音视频生成](./general_magi2_preview.json) |
 | MiniMax-H3 | [FL2VA](./general_minimax_h3_fl2va.json) · [FL2VA EntroPack](./general_minimax_h3_fl2va_entropack.json) · [Ref2VA](./general_minimax_h3_ref2va.json) · [Ref2VA EntroPack](./general_minimax_h3_ref2va_entropack.json) · [剪枝 NF4](./featured_minimax_h3_prund_nf4.json) |
 | MOVA | [360P 图生音视频](./general_mova_360p_i2av.json) |
 | Qwen-Video-Edit | [视频编辑](./general_qwen_video_edit.json) |
+| Vidu-S3 Mini | [音频驱动人像](./general_vidu_s3_mini_avatar.json) · [音频驱动人像 EntroPack](./general_vidu_s3_mini_avatar_entropack.json) · [视频编辑](./general_vidu_s3_mini_editing.json) · [视频编辑 EntroPack](./general_vidu_s3_mini_editing_entropack.json) |
 | Wan | [文生视频 1.3B](./general_wan_video_t2v_1_3b.json) · [文生视频 14B](./general_wan_video_t2v_14b.json) · [Fun A14B Control](./general_wan_video_fun_a14b_control.json) |
 
 ### 音频生成
