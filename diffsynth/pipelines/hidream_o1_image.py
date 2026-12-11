@@ -6,7 +6,7 @@ from tqdm import tqdm
 from PIL import Image
 
 from ..core.device.npu_compatible_device import get_device_type
-from ..diffusion import FlowMatchScheduler
+from ..diffusion import FlowMatchScheduler, HiDreamO1FlashScheduler
 from ..core import ModelConfig
 from ..diffusion.base_pipeline import BasePipeline, PipelineUnit
 
@@ -94,6 +94,11 @@ class HiDreamO1ImagePipeline(BasePipeline):
             "positive_only_lora": lora,
             "negative_only_lora": negative_lora,
         }
+        scheduler_kwargs = {}
+        if isinstance(self.scheduler, HiDreamO1FlashScheduler):
+            generator = self._create_noise_generator(seed, rand_device, create_if_unseeded=True)
+            inputs_shared["noise_generator"] = generator
+            scheduler_kwargs["generator"] = generator
 
         # Units
         for unit in self.units:
@@ -109,7 +114,10 @@ class HiDreamO1ImagePipeline(BasePipeline):
                 inputs_shared, inputs_posi, inputs_nega,
                 **models, timestep=timestep, progress_id=progress_id
             )
-            inputs_shared["latents"] = self.step(self.scheduler, progress_id=progress_id, noise_pred=noise_pred, **inputs_shared)
+            inputs_shared["latents"] = self.step(
+                self.scheduler, progress_id=progress_id, noise_pred=noise_pred,
+                scheduler_kwargs=scheduler_kwargs, **inputs_shared,
+            )
 
         image = self.vae_output_to_image(inputs_shared["latents"])
         return image
@@ -131,15 +139,18 @@ class HiDreamO1ImageUnit_NoiseInitializer(PipelineUnit):
 
     def __init__(self):
         super().__init__(
-            input_params=("height", "width", "seed", "rand_device", "noise_scale"),
+            input_params=("height", "width", "seed", "rand_device", "noise_scale", "noise_generator"),
             output_params=("latents",),
         )
 
     def prepare_inputs(self, inputs_shared, inputs_posi, inputs_nega):
         return inputs_shared, inputs_posi, inputs_nega
 
-    def process(self, pipe: HiDreamO1ImagePipeline, height=None, width=None, seed=None, rand_device=None, noise_scale=None):
-        noise = pipe.generate_noise((1, 3, height, width), seed=seed, rand_device=rand_device, rand_torch_dtype=pipe.torch_dtype)
+    def process(self, pipe: HiDreamO1ImagePipeline, height=None, width=None, seed=None, rand_device=None, noise_scale=None, noise_generator=None):
+        noise = pipe.generate_noise(
+            (1, 3, height, width), seed=seed, rand_device=rand_device,
+            rand_torch_dtype=pipe.torch_dtype, generator=noise_generator,
+        )
         noise = noise_scale * noise
         return {"latents": noise}
 
