@@ -134,8 +134,15 @@ class DiffusionTrainingModule(torch.nn.Module):
         if data is None:
             return data
         elif isinstance(data, torch.Tensor):
+            # Decide from the dtype *before* the transfer. Some backends have no
+            # float64 support and silently demote it to float32 in `.to(device)`
+            # (MPS is one example). Checking the dtype afterwards would mistake
+            # a precision-sensitive float64 tensor for an ordinary float32 model
+            # input and quantize it to the model dtype. MiniMax-H3 builds its 3D
+            # RoPE position grids in float64, so this would corrupt RoPE phases.
+            source_dtype = data.dtype
             data = data.to(device)
-            if torch_float_dtype is not None and data.dtype in [torch.float, torch.float16, torch.bfloat16]:
+            if torch_float_dtype is not None and source_dtype in [torch.float, torch.float16, torch.bfloat16]:
                 data = data.to(torch_float_dtype)
             return data
         elif isinstance(data, tuple):
