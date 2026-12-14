@@ -67,6 +67,7 @@ This section introduces the Diffusion models supported by `DiffSynth-Studio`. So
 * [DiffSynth-Music](./Model_Details/DiffSynth-Music.md)
 * [MiniMax-Music3](./Model_Details/MiniMax-Music3.md)
 * [YuE2](./Model_Details/YuE2.md)
+* [ACE-Music](./Model_Details/ACE-Music.md)
 * [SenseNova-U1](./Model_Details/SenseNova-U1.md)
 * [Qwen-Image-2.1](./Model_Details/Qwen-Image-2.1.md)
 * [FLUX.3](./Model_Details/FLUX.3.md)
