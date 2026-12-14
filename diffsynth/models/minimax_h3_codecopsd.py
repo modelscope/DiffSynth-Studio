@@ -9,10 +9,12 @@ residual is applied to the remaining reference rows only.
 from bisect import bisect_right
 from contextlib import contextmanager, ExitStack
 from functools import partial
-import subprocess
-from tempfile import TemporaryFile
+import os
+from tempfile import TemporaryDirectory
 
-from imageio.plugins.ffmpeg import get_exe
+import imageio
+import imageio.v3 as iio
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -21,41 +23,38 @@ from ..core.loader.file import load_state_dict
 from .minimax_h3_text_encoder import sample_qwen_video_frames
 
 
+def _luma_frames(source):
+    """Decode every frame of `source` and yield its luma plane."""
+    return iio.imiter(
+        source, plugin="pyav", format="gray",
+        filter_sequence=[("format", "yuv444p"), ("extractplanes", "y")],
+    )
+
+
 def _h264_luma(frames):
-    width, height = frames[0].size
+    """Round-trip `frames` through H.264 and return decoded and original luma."""
+    _, height = frames[0].size
     picture = len(frames) == 1
     gop = 1 if picture else 250
     preset, crf = ("superfast", "35") if picture else ("ultrafast", "33")
-    ffmpeg = [get_exe(), "-nostdin", "-v", "error"]
-    rgb_input = ["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{width}x{height}", "-framerate", "16", "-i", "pipe:0"]
-    luma_output = ["-vf", "format=yuv444p,extractplanes=y", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]
-
-    with TemporaryFile() as source:
-        for frame in frames:
-            source.write(frame.tobytes())
-        source.seek(0)
-        stream = subprocess.run(
-            ffmpeg + rgb_input + [
-                "-an", "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv444p",
-                "-threads", str(max(1, height // 32)),
+    with TemporaryDirectory() as directory:
+        video = os.path.join(directory, "codecopsd.h264")
+        writer = imageio.get_writer(
+            video, format="FFMPEG", fps=16, codec="libx264", pixelformat="yuv444p",
+            macro_block_size=1, ffmpeg_log_level="error",
+            output_params=[
+                "-preset", preset, "-crf", crf, "-threads", str(max(1, height // 32)),
                 "-x264-params", f"keyint={gop}:min-keyint={gop}:scenecut=0:bframes=0:ref=1:aq-mode=0",
-                "-f", "h264", "pipe:1",
             ],
-            stdin=source, stdout=subprocess.PIPE, check=True,
-        ).stdout
-    decoded = subprocess.run(
-        ffmpeg + ["-f", "h264", "-i", "pipe:0"] + luma_output,
-        input=stream, stdout=subprocess.PIPE, check=True,
-    ).stdout
-    first = subprocess.run(
-        ffmpeg + rgb_input + luma_output,
-        input=frames[0].tobytes(), stdout=subprocess.PIPE, check=True,
-    ).stdout
-    if len(decoded) != len(frames) * width * height or len(first) != width * height:
-        raise RuntimeError("Unexpected frame size or count from the CodecOPSD H.264 encode/decode.")
-    decoded = torch.frombuffer(bytearray(decoded), dtype=torch.uint8).reshape(-1, 1, height, width)
-    first = torch.frombuffer(bytearray(first), dtype=torch.uint8).reshape(1, 1, height, width)
-    return decoded, first
+        )
+        for frame in frames:
+            writer.append_data(np.asarray(frame))
+        writer.close()
+        decoded = np.stack([np.asarray(frame) for frame in _luma_frames(video)])
+    first = np.stack([np.asarray(frame) for frame in _luma_frames(iio.imwrite("<bytes>", np.asarray(frames[0]), extension=".png"))])
+    if decoded.shape[0] != len(frames):
+        raise RuntimeError("Unexpected frame count from the CodecOPSD H.264 round-trip.")
+    return torch.from_numpy(decoded)[:, None], torch.from_numpy(first)[:, None]
 
 
 def _match_motion(current, previous):
