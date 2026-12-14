@@ -6,7 +6,6 @@ Qwen3-VL text encoder and from the packed DiT sequence, and the CodecOPSD LoRA
 residual is applied to the remaining reference rows only.
 """
 
-from bisect import bisect_right
 from contextlib import contextmanager, ExitStack
 from functools import partial
 import os
@@ -144,6 +143,11 @@ def prune_references(anchor, ref_blocks, clip, stride):
     }
 
 
+def _token_slice(starts, start, end):
+    """Latent tokens whose frame span overlaps frames [start, end]."""
+    return slice(np.searchsorted(starts, start, side="right") - 1, np.searchsorted(starts, end, side="right"))
+
+
 def _vision_token_keep(visual_blocks, grids, processor):
     images = iter(grids.get("image_grid_thw", ()))
     videos = iter(grids.get("video_grid_thw", ()))
@@ -164,7 +168,7 @@ def _vision_token_keep(visual_blocks, grids, processor):
                 raise ValueError(f"CodecOPSD sampled {len(ends)} video blocks for a VLM grid with {blocks} blocks.")
             starts = block["codecopsd_token_starts"]
             grid_masks = [
-                keep[bisect_right(starts, start) - 1:bisect_right(starts, end)].any(dim=0)
+                keep[_token_slice(starts, start, end)].any(dim=0)
                 for start, end in zip([0, *(end + 1 for end in ends[:-1])], ends)
             ]
         masks.extend(
