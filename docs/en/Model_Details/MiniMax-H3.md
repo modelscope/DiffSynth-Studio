@@ -230,6 +230,13 @@ Models in the MiniMax-H3 series are trained uniformly via [`examples/minimax_h3/
     * `--silent_on_missing_audio`: Whether to use silent audio as a fallback when no audio track is present in the video data.
     * `--training_cfg_scale`: Inverse-CFG scale for preserving MiniMax-H3 guidance distillation during fine-tuning. Values greater than 1 enable a no-grad unconditional branch; 1 keeps the standard flow-matching loss.
     * `--audio_loss_weight`: Weight of the audio term in the MiniMax-H3 loss. 1 keeps video and audio equally weighted; 0 trains on the video term only while the audio stream is still noised and forwarded.
+    * `--condition_dropout_prob`: Probability of using a blank prompt and dropping reference, keyframe, and ControlNet conditions for standard CFG training. Default: 0.
+
+### Training with explicit CFG
+
+Set `--training_cfg_scale 1 --condition_dropout_prob 0.1` to train on 90% fully conditioned and 10% reference-free examples. Both modes use the same flow-matching target and a single DiT forward per sample. With the two-stage workflow, pass the dropout options to both stages and rebuild existing caches. Preprocessing stores both conditioning layouts, and training samples the mode on each visit.
+
+For inference with a checkpoint trained this way, pass `cfg_drop_conditions=True` and a guidance scale such as `cfg_scale=3.0` to `MiniMaxH3Pipeline`. The negative branch uses the blank prompt by default and drops the reference inputs. `cfg_scale=1.0` runs the conditional branch alone.
 
 We provide an example dataset for testing, which can be downloaded with the following command:
 

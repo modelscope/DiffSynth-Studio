@@ -133,6 +133,15 @@ class MiniMaxH3Pipeline(BasePipeline):
         pipe.vram_management_enabled = pipe.check_vram_management_state()
         return pipe
 
+    def build_reference_free_branch(self, inputs_shared, prompt=" "):
+        text = MiniMaxH3Unit_PromptEmbedder().process(self, prompt)
+        layout = MiniMaxH3Unit_PackedSequenceBuilder().process(
+            self, **text,
+            video_latents=inputs_shared["video_latents"],
+            audio_latents=inputs_shared["audio_latents"],
+        )
+        return {**text, **layout, "drop_conditions": True}
+
     @torch.no_grad()
     def __call__(
         self,
@@ -178,6 +187,7 @@ class MiniMaxH3Pipeline(BasePipeline):
         # Template inputs
         text_embedding: torch.Tensor = None,
         return_latents: bool = False,
+        cfg_drop_conditions: bool = False,
     ):
         """Generate a joint video + audio sample.
 
@@ -195,6 +205,11 @@ class MiniMaxH3Pipeline(BasePipeline):
             {"type": "audio",       "audio": Tensor[C, L], "sample_rate": int}
             {"type": "video_audio", "video": list[PIL.Image],
                                     "audio": Tensor[C, L], "sample_rate": int}
+
+        Set `cfg_drop_conditions=True` with a model trained using condition
+        dropout to guide against a branch without references, keyframes,
+        ControlNet hints, or extra text embeddings. The branch uses
+        `negative_prompt`, which defaults to a single space.
 
         Input contract: `video` frame lists must ALREADY. be 24fps the pipeline never resamples frame rate.
 
@@ -228,8 +243,15 @@ class MiniMaxH3Pipeline(BasePipeline):
         }
 
         # 3. Unit chain
+        scales = cfg_scale if isinstance(cfg_scale, (tuple, list)) else (cfg_scale,)
+        reference_free_cfg = cfg_drop_conditions and any(scale != 1.0 for scale in scales)
+        if reference_free_cfg:
+            inputs_shared["cfg_scale"] = 1.0
         for unit in self.units:
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
+        if reference_free_cfg:
+            inputs_nega = self.build_reference_free_branch(inputs_shared, negative_prompt)
+            inputs_shared["cfg_scale"] = cfg_scale
 
         # 4. Denoise loop
         self.load_models_to_device(self.in_iteration_models)
@@ -1066,8 +1088,11 @@ def model_fn_minimax_h3(
     use_gradient_checkpointing=False,
     use_gradient_checkpointing_offload=False,
     return_video_features=False,
+    drop_conditions=False,
     **kwargs,
 ):
+    if drop_conditions:
+        keyframe_cond_anchor = ref_visual_anchor = ref_audio_anchor = control_rows = None
     t_video = 1.0 - float(timestep_video) / 1000
     t_audio = 1.0 - float(timestep_audio) / 1000
 

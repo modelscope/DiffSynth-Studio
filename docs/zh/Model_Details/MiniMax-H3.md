@@ -230,6 +230,13 @@ MiniMax-H3 系列模型统一通过 [`examples/minimax_h3/model_training/train.p
     * `--silent_on_missing_audio`: 视频数据不含音轨时，是否以静音音频作为兜底。
     * `--training_cfg_scale`: 微调时用于保留 MiniMax-H3 指导蒸馏的逆 CFG 系数。大于 1 时启用一路无梯度的无条件分支，等于 1 时保持标准 flow matching 损失。
     * `--audio_loss_weight`: MiniMax-H3 损失中音频项的权重。为 1 时视频与音频等权重，为 0 时只用视频项训练，音频流仍会加噪并送入模型。
+    * `--condition_dropout_prob`：训练时使用空提示词并同时丢弃参考输入、关键帧和 ControlNet 条件的概率，默认值为 0。
+
+### 训练可在推理时调节的 CFG
+
+设置 `--training_cfg_scale 1 --condition_dropout_prob 0.1`，让 90% 的样本保留完整条件，10% 使用空提示词并丢弃参考条件。两种样本使用同一个 flow matching 目标，每个样本只做一次 DiT 前向。使用两阶段训练时，请在两阶段都传入这两个选项并重建已有缓存。预处理保存两种条件布局，训练每次读取样本时重新采样。
+
+推理时，向 `MiniMaxH3Pipeline` 传入 `cfg_drop_conditions=True` 和所需的强度，例如 `cfg_scale=3.0`。负向分支默认使用空提示词，并丢弃参考输入。设置 `cfg_scale=1.0` 时仅执行有条件分支。
 
 我们构建了一个样例数据集，以方便您进行测试，通过以下命令可以下载这个数据集：
 
