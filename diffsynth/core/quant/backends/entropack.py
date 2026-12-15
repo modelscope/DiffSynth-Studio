@@ -55,6 +55,16 @@ if ENTROPACK_AVAILABLE:
         convrot_groupsize: int = 256
 
 
+def _patch_compile_graph_breaks():
+    from packaging import version
+
+    if version.parse(ep.__version__) >= version.parse("0.1.10"):
+        return
+    for cls in (ep.CompressedLinear, ep.CompressedFP8Linear, ep.CompressedINT8Linear):
+        if not getattr(cls.forward, "_torchdynamo_disable", False):
+            cls.forward = torch._dynamo.disable(cls.forward)
+
+
 @register_quant_backend("entropack")
 class EntroPackQuantBackend(QuantBackend):
     """Adapter over entropack's `CompressedLinear` family; a method's config is the config its layers get."""
@@ -69,6 +79,7 @@ class EntroPackQuantBackend(QuantBackend):
                 '`pip install "entropack[cuda13]"` (use `cuda12` for a CUDA 12 environment) '
                 'or `pip install "diffsynth[quant]"`.'
             ) from _ENTROPACK_IMPORT_ERROR
+        _patch_compile_graph_breaks()
 
     def capabilities(self):
         return {
