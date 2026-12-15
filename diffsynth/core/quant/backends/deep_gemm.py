@@ -478,7 +478,7 @@ class _DeepGEMMBackend(QuantBackend):
         return {
             "is_serializable": True,
             "is_differentiable": True,
-            "is_compileable": False,
+            "is_compileable": True,
             "requires_calibration": False,
         }
 

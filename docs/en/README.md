@@ -12,13 +12,14 @@ graph LR;
     use["I want to use models for inference and training"]-->sec2["Section 2: Model Details"];
     use["I want to use models for inference and training"]-->sec3["Section 3: Training Framework"];
     develop["I want to develop based on this framework"]-->sec3["Section 3: Training Framework"];
-    develop["I want to develop based on this framework"]-->sec4["Section 4: Model Integration"];
-    develop["I want to develop based on this framework"]-->sec5["Section 5: API Reference"];
-    explore["I want to explore new technologies based on this project"]-->sec4["Section 4: Model Integration"];
-    explore["I want to explore new technologies based on this project"]-->sec5["Section 5: API Reference"];
-    explore["I want to explore new technologies based on this project"]-->sec6["Section 6: Diffusion Templates"];
-    explore["I want to explore new technologies based on this project"]-->sec7["Section 7: Research Guide"];
-    problem["I encountered a problem"]-->sec8["Section 8: Frequently Asked Questions"];
+    use["I want to use models for inference and training"]-->sec4["Section 4: Model Quantization"];
+    develop["I want to develop based on this framework"]-->sec5["Section 5: Model Integration"];
+    develop["I want to develop based on this framework"]-->sec6["Section 6: API Reference"];
+    explore["I want to explore new technologies based on this project"]-->sec5["Section 5: Model Integration"];
+    explore["I want to explore new technologies based on this project"]-->sec6["Section 6: API Reference"];
+    explore["I want to explore new technologies based on this project"]-->sec7["Section 7: Diffusion Templates"];
+    explore["I want to explore new technologies based on this project"]-->sec8["Section 8: Research Guide"];
+    problem["I encountered a problem"]-->sec9["Section 9: Frequently Asked Questions"];
 ```
 
 </details>
@@ -92,7 +93,18 @@ This section introduces the design philosophy of the training framework in `Diff
 * [Enabling DeepSpeed](./Training/DeepSpeed.md)
 * [Offload Training](./Training/Offload_Training.md)
 
-## Section 4: Model Integration
+## Section 4: Model Quantization
+
+Learn how to choose a quantization backend and use quantized models for inference and LoRA training.
+
+* [Quantization Overview](./Quantization/overview.md)
+* [EntroPack](./Quantization/entropack.md)
+* [bitsandbytes](./Quantization/bitsandbytes.md)
+* [torchao](./Quantization/torchao.md)
+* [comfy-kitchen](./Quantization/comfy_kitchen.md)
+* [DeepGEMM](./Quantization/deep_gemm.md)
+
+## Section 5: Model Integration
 
 This section introduces how to integrate models into `DiffSynth-Studio` to utilize the framework's basic functions, helping developers provide support for new models in this project or perform inference and training of private models.
 
@@ -104,7 +116,7 @@ This section introduces how to integrate models into `DiffSynth-Studio` to utili
 
 > We have open-sourced [**DiffSynth-Studio Model Integration Skills**](https://www.modelscope.cn/collections/DiffSynth-Studio/DiffSynth-Studio-Model-Integration-Skills). This is a composable collection of Agent Skills that automates the entire workflow of integrating external diffusion models (image / video / audio) into DiffSynth-Studio. It distills and defines the model integration standards of DiffSynth-Studio, consolidating best practices such as codebase analysis, model code integration, Pipeline design, low-VRAM management, and training support into reusable standard procedures. Following these standards can significantly lower the integration barrier, reduce repetitive debugging, and greatly improve the efficiency of integrating new models. We recommend starting from the [`diffsynth-integrator`](https://www.modelscope.cn/skills/DiffSynth-Studio/diffsynth-integrator) [example](https://www.modelscope.cn/skills/DiffSynth-Studio/diffsynth-integrator/file/view/master/example.md?status=1) to get started quickly and accelerate model integration.
 
-## Section 5: API Reference
+## Section 6: API Reference
 
 This section introduces the independent core module `diffsynth.core` in `DiffSynth-Studio`, explaining how internal functions are designed and operate. Developers can use these functional modules in other codebase developments if needed.
 
@@ -115,7 +127,7 @@ This section introduces the independent core module `diffsynth.core` in `DiffSyn
 * [`diffsynth.core.quant`](./API_Reference/core/quant.md): Model quantization
 * [`diffsynth.core.vram`](./API_Reference/core/vram.md): VRAM management
 
-## Section 6: Diffusion Templates
+## Section 7: Diffusion Templates
 
 This section introduces the controllable generation plugin framework for Diffusion models, explaining the framework's operation mechanism and how to use Template models for inference and training.
 
@@ -124,7 +136,7 @@ This section introduces the controllable generation plugin framework for Diffusi
 * [Template Model Inference](./Diffusion_Templates/Template_Model_Inference.md)
 * [Template Model Training](./Diffusion_Templates/Template_Model_Training.md)
 
-## Section 7: Research Guide
+## Section 8: Research Guide
 
 This section introduces how to use `DiffSynth-Studio` to train new models, helping researchers explore new model technologies.
 
@@ -133,7 +145,7 @@ This section introduces how to use `DiffSynth-Studio` to train new models, helpi
 * [Designing controllable generation models](./Research_Tutorial/controllable_models.md)
 * Creating new training paradigms 【coming soon】
 
-## Section 8: Frequently Asked Questions
+## Section 9: Frequently Asked Questions
 
 This section summarizes common developer questions. If you encounter issues during usage or development, please refer to this section. If you still cannot resolve the problem, please submit an issue on GitHub.
 

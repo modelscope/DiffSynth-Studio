@@ -12,13 +12,14 @@ graph LR;
     我想要使用模型进行推理和训练-->sec2[Section 2: 模型详解];
     我想要使用模型进行推理和训练-->sec3[Section 3: 训练框架];
     我想要基于此框架进行二次开发-->sec3[Section 3: 训练框架];
-    我想要基于此框架进行二次开发-->sec4[Section 4: 模型接入];
-    我想要基于此框架进行二次开发-->sec5[Section 5: API 参考];
-    我想要基于本项目探索新的技术-->sec4[Section 4: 模型接入];
-    我想要基于本项目探索新的技术-->sec5[Section 5: API 参考];
-    我想要基于本项目探索新的技术-->sec6[Section 6: Diffusion Templates]
-    我想要基于本项目探索新的技术-->sec7[Section 7: 学术导引];
-    我遇到了问题-->sec8[Section 8: 常见问题];
+    我想要使用模型进行推理和训练-->sec4[Section 4: 模型量化];
+    我想要基于此框架进行二次开发-->sec5[Section 5: 模型接入];
+    我想要基于此框架进行二次开发-->sec6[Section 6: API 参考];
+    我想要基于本项目探索新的技术-->sec5[Section 5: 模型接入];
+    我想要基于本项目探索新的技术-->sec6[Section 6: API 参考];
+    我想要基于本项目探索新的技术-->sec7[Section 7: Diffusion Templates]
+    我想要基于本项目探索新的技术-->sec8[Section 8: 学术导引];
+    我遇到了问题-->sec9[Section 9: 常见问题];
 ```
 
 </details>
@@ -92,7 +93,18 @@ graph LR;
 * [启用 DeepSpeed](./Training/DeepSpeed.md)
 * [Offload Training](./Training/Offload_Training.md)
 
-## Section 4: 模型接入
+## Section 4: 模型量化
+
+本节介绍如何选择量化后端，以及如何在推理和 LoRA 训练中使用量化模型。
+
+* [量化概览](./Quantization/overview.md)
+* [EntroPack](./Quantization/entropack.md)
+* [bitsandbytes](./Quantization/bitsandbytes.md)
+* [torchao](./Quantization/torchao.md)
+* [comfy-kitchen](./Quantization/comfy_kitchen.md)
+* [DeepGEMM](./Quantization/deep_gemm.md)
+
+## Section 5: 模型接入
 
 本节介绍如何将模型接入 `DiffSynth-Studio` 从而使用框架基础功能，帮助开发者为本项目提供新模型的支持，或进行私有化模型的推理和训练。
 
@@ -105,7 +117,7 @@ graph LR;
 > 我们开源了 [**DiffSynth-Studio Model Integration Skills**](https://www.modelscope.cn/collections/DiffSynth-Studio/DiffSynth-Studio-Model-Integration-Skills)。这是一套可组合的 Agent Skill 合集，将外部扩散模型（图像 / 视频 / 音频）接入 DiffSynth-Studio 的全流程自动化。它沉淀并定义了 DiffSynth-Studio 的模型接入规范，将代码库分析、模型代码接入、Pipeline 设计、低显存管理与训练支持等最佳实践固化为可复用的标准流程。遵循这套规范，能显著降低接入门槛、减少反复调试，大幅提升新模型的接入效率。建议从 [diffsynth-integrator](https://www.modelscope.cn/skills/DiffSynth-Studio/diffsynth-integrator) 的[使用示例](https://www.modelscope.cn/skills/DiffSynth-Studio/diffsynth-integrator/file/view/master/example.md?status=1)开始，快速上手、加速模型接入。
 
 
-## Section 5: API 参考
+## Section 6: API 参考
 
 本节介绍 `DiffSynth-Studio` 中的独立核心模块 `diffsynth.core`，介绍内部的功能是如何设计和运作的，开发者如有需要，可将其中的功能模块用于其他代码库的开发中。
 
@@ -116,7 +128,7 @@ graph LR;
 * [`diffsynth.core.quant`](./API_Reference/core/quant.md): 模型量化
 * [`diffsynth.core.vram`](./API_Reference/core/vram.md): 显存管理
 
-## Section 6: Diffusion Templates
+## Section 7: Diffusion Templates
 
 本节介绍 Diffusion 模型可控生成插件框架 Diffusion Templates，讲解 Diffusion Templates 框架的运行机制，展示如何使用 Template 模型进行推理和训练。
 
@@ -125,7 +137,7 @@ graph LR;
 * [Template 模型推理](./Diffusion_Templates/Template_Model_Inference.md)
 * [Template 模型训练](./Diffusion_Templates/Template_Model_Training.md)
 
-## Section 7: 学术导引
+## Section 8: 学术导引
 
 本节介绍如何利用 `DiffSynth-Studio` 训练新的模型，帮助科研工作者探索新的模型技术。
 
@@ -134,7 +146,7 @@ graph LR;
 * [设计可控生成模型](./Research_Tutorial/controllable_models.md)
 * 创建新的训练范式【coming soon】
 
-## Section 8: 常见问题
+## Section 9: 常见问题
 
 本节总结了开发者常见的问题，如果你在使用和开发中遇到了问题，请参考本节内容，如果仍无法解决，请到 GitHub 上给我们提 issue。
 

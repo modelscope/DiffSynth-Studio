@@ -4,6 +4,8 @@ Quantization reduces VRAM usage by lowering the numerical precision of model wei
 
 This document uses `Z-Image` as an example. If you want to use `diffsynth.core.quant` in your own codebase, refer to the [`diffsynth.core.quant` API documentation](../API_Reference/core/quant.md).
 
+See the [quantization overview](../Quantization/overview.md) to compare backends and find configuration examples.
+
 > **Difference between quantization and FP8 in VRAM management**
 >
 > The FP8 in [VRAM management](./VRAM_management.md) controls the storage precision of weights in VRAM through parameters such as `offload_dtype` / `onload_dtype`. It applies to all parameters and requires no third-party libraries, but only supports simple FP8 conversion.

@@ -80,6 +80,17 @@
 
 .. toctree::
    :maxdepth: 2
+   :caption: 模型量化
+
+   Quantization/overview
+   Quantization/entropack
+   Quantization/bitsandbytes
+   Quantization/torchao
+   Quantization/comfy_kitchen
+   Quantization/deep_gemm
+
+.. toctree::
+   :maxdepth: 2
    :caption: 模型接入
 
    Developer_Guide/Integrating_Your_Model
