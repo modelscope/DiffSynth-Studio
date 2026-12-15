@@ -19,6 +19,7 @@ from ..models.minimax_h3_text_encoder import (
 from ..models.minimax_h3_video_vae import MiniMaxH3VideoVAE
 from ..models.minimax_h3_audio_vae import MiniMaxH3AudioVAE
 from ..models.minimax_h3_controlnet import MiniMaxH3ControlNet, create_hint_cache
+from ..models.minimax_h3_codecopsd import prune_packed, prune_references, prune_vision_rows
 from ..models.minimax_h3_dit_vdn import MiniMaxH3VDNLayout, enable_minimax_h3_vdn, initialize_vdn
 from ..utils.data.audio import convert_to_stereo, resample_waveform
 from ..utils.lora.minimax_h3 import MiniMaxH3LoRALoader
@@ -178,6 +179,8 @@ class MiniMaxH3Pipeline(BasePipeline):
         # Template inputs
         text_embedding: torch.Tensor = None,
         return_latents: bool = False,
+        # CodecOPSD sparse reference tokens
+        codecopsd: bool = False,
     ):
         """Generate a joint video + audio sample.
 
@@ -203,6 +206,10 @@ class MiniMaxH3Pipeline(BasePipeline):
         or a `KVCompressor` instance; the default `None` keeps the hints dense. Each hint is
         compressed as soon as its layer produces it and decoded only when the matching transformer
         block adds it.
+
+        `codecopsd` drops the reference tokens that the CodecOPSD H.264 saliency deems redundant.
+        Load the CodecOPSD LoRA with `diffsynth.models.minimax_h3_codecopsd.load_codecopsd_lora`
+        first; the default `False` keeps every reference token.
         """
         self.scheduler.set_timesteps(num_inference_steps, shift=flow_shift)
         self.scheduler_audio.set_timesteps(num_inference_steps, shift=audio_flow_shift)
@@ -219,6 +226,7 @@ class MiniMaxH3Pipeline(BasePipeline):
             "use_gradient_checkpointing_offload": use_gradient_checkpointing_offload,
             "keyframes": keyframes, "keyframe_indices": keyframe_indices,
             "references": references, "ref_image_short_edge": ref_image_short_edge, "ref_video_short_edge": ref_video_short_edge, "ref_video_max_pixels": ref_video_max_pixels,
+            "codecopsd": codecopsd,
             "control_video": control_video, "control_scale": control_scale,
             "controlnet_compress": controlnet_compress_config,
             "retake_video": retake_video, "frame_regions_to_retake": frame_regions_to_retake, "pin_latents": pin_latents,
@@ -318,8 +326,8 @@ class MiniMaxH3Unit_PromptEmbedder(PipelineUnit):
             seperate_cfg=True,
             input_params_posi={"prompt": "prompt"},
             input_params_nega={"prompt": "negative_prompt"},
-            input_params=("keyframes", "ref_blocks", "height", "width", "text_embedding"),
-            output_params=("prompt_embeds", "text_token_tags"),
+            input_params=("keyframes", "ref_blocks", "height", "width", "text_embedding", "codecopsd_visual_blocks"),
+            output_params=("prompt_embeds", "text_token_tags", "codecopsd_text_keep"),
             onload_model_names=("text_encoder",),
         )
 
@@ -356,9 +364,9 @@ class MiniMaxH3Unit_PromptEmbedder(PipelineUnit):
         input_ids, text_token_tags = presentation_ref2va(pipe.tokenizer, prompt, condition_labels, image_counts, video_counts, video_timestamps)
         return input_ids, text_token_tags, pixel_values, image_grid_thw, pixel_values_videos, video_grid_thw
 
-    def process(self, pipe: MiniMaxH3Pipeline, prompt, keyframes=None, ref_blocks=None, height=None, width=None, text_embedding=None):
+    def process(self, pipe: MiniMaxH3Pipeline, prompt, keyframes=None, ref_blocks=None, height=None, width=None, text_embedding=None, codecopsd_visual_blocks=None):
         if text_embedding is not None and prompt is None:
-            return {"prompt_embeds": text_embedding.to(pipe.device, pipe.torch_dtype), "text_token_tags": torch.ones((text_embedding.shape[0],), device=pipe.device, dtype=torch.long)}
+            return {"prompt_embeds": text_embedding.to(pipe.device, pipe.torch_dtype), "text_token_tags": torch.ones((text_embedding.shape[0],), device=pipe.device, dtype=torch.long), "codecopsd_text_keep": None}
         pipe.load_models_to_device(self.onload_model_names)
         pixel_values = image_grid_thw = pixel_values_videos = video_grid_thw = None
         if ref_blocks:
@@ -378,14 +386,20 @@ class MiniMaxH3Unit_PromptEmbedder(PipelineUnit):
         if pixel_values_videos is not None:
             kwargs["pixel_values_videos"] = pixel_values_videos.to(pipe.device, pipe.torch_dtype)
             kwargs["video_grid_thw"] = video_grid_thw.to(pipe.device, torch.long)
-        hidden = pipe.text_encoder(**kwargs)
+        codecopsd_text_keep = None
+        with prune_vision_rows(pipe.text_encoder, codecopsd_visual_blocks, pipe.processor) as pruned:
+            hidden = pipe.text_encoder(**kwargs)
+        if pruned is not None:
+            rows = pruned["rows"]
+            text_token_tags = text_token_tags[rows.to(text_token_tags.device)]
+            codecopsd_text_keep = torch.nn.functional.pad(rows, (0 if text_embedding is None else text_embedding.shape[0], 0), value=True)
 
         if text_embedding is not None:
             hidden = torch.concat([text_embedding.to(hidden.device, hidden.dtype), hidden], dim=0)
             extra_tags = torch.ones((text_embedding.shape[0],), device=text_token_tags.device, dtype=text_token_tags.dtype)
             text_token_tags = torch.concat([extra_tags, text_token_tags], dim=0)
 
-        return {"prompt_embeds": hidden.to(pipe.device, pipe.torch_dtype), "text_token_tags": text_token_tags.view(-1).to(pipe.device, torch.long)}
+        return {"prompt_embeds": hidden.to(pipe.device, pipe.torch_dtype), "text_token_tags": text_token_tags.view(-1).to(pipe.device, torch.long), "codecopsd_text_keep": codecopsd_text_keep}
 
 
 class MiniMaxH3Unit_InputVideoEmbedder(PipelineUnit):
@@ -536,8 +550,8 @@ class MiniMaxH3Unit_KeyframeEncoder(PipelineUnit):
 class MiniMaxH3Unit_ReferenceEncoder(PipelineUnit):
     def __init__(self):
         super().__init__(
-            input_params=("references", "seed", "video_latents", "num_frames", "ref_image_short_edge", "ref_video_short_edge", "ref_video_max_pixels", "tile_encode_batch_size"),
-            output_params=("ref_blocks", "ref_visual_anchor", "ref_audio_anchor"),
+            input_params=("references", "seed", "video_latents", "num_frames", "ref_image_short_edge", "ref_video_short_edge", "ref_video_max_pixels", "tile_encode_batch_size", "codecopsd"),
+            output_params=("ref_blocks", "ref_visual_anchor", "ref_audio_anchor", "codecopsd_visual_blocks", "codecopsd_ref_keep"),
             onload_model_names=("video_vae", "audio_vae")
         )
 
@@ -610,7 +624,7 @@ class MiniMaxH3Unit_ReferenceEncoder(PipelineUnit):
             rows, ref_audio_t = self._encode_audio_ref(pipe, self._require(ref, "audio", kind), int(self._require(ref, "sample_rate", kind)))
             return {"kind": kind, "audio_clean": rows, "ref_audio_t": ref_audio_t}
 
-    def process(self, pipe: MiniMaxH3Pipeline, references, seed, video_latents, num_frames, ref_image_short_edge, ref_video_short_edge, ref_video_max_pixels, tile_encode_batch_size=4):
+    def process(self, pipe: MiniMaxH3Pipeline, references, seed, video_latents, num_frames, ref_image_short_edge, ref_video_short_edge, ref_video_max_pixels, tile_encode_batch_size=4, codecopsd=False):
         if not references:
             return {}
         pipe.load_models_to_device(self.onload_model_names)
@@ -649,11 +663,14 @@ class MiniMaxH3Unit_ReferenceEncoder(PipelineUnit):
                 anchor = ts * clean + (1.0 - ts) * noise
             audio_parts.append(anchor)
 
-        return {
+        outputs = {
             "ref_blocks": ref_blocks_out,
             "ref_visual_anchor": torch.cat(visual_parts, dim=0) if visual_parts else None,
             "ref_audio_anchor": torch.cat(audio_parts, dim=0) if audio_parts else None,
         }
+        if codecopsd and visual_parts:
+            outputs.update(prune_references(outputs["ref_visual_anchor"], ref_blocks_out, pipe.video_vae.clip_length, pipe.video_vae.vae_ratio_t))
+        return outputs
 
 
 class MiniMaxH3Unit_PackedSequenceBuilder(PipelineUnit):
@@ -666,9 +683,9 @@ class MiniMaxH3Unit_PackedSequenceBuilder(PipelineUnit):
     def __init__(self):
         super().__init__(
             seperate_cfg=True,
-            input_params_posi={"prompt_embeds": "prompt_embeds", "text_token_tags": "text_token_tags"},
-            input_params_nega={"prompt_embeds": "prompt_embeds", "text_token_tags": "text_token_tags"},
-            input_params=("video_latents", "audio_latents", "keyframe_cond_anchor", "keyframe_indices", "ref_blocks"),
+            input_params_posi={"prompt_embeds": "prompt_embeds", "text_token_tags": "text_token_tags", "codecopsd_text_keep": "codecopsd_text_keep"},
+            input_params_nega={"prompt_embeds": "prompt_embeds", "text_token_tags": "text_token_tags", "codecopsd_text_keep": "codecopsd_text_keep"},
+            input_params=("video_latents", "audio_latents", "keyframe_cond_anchor", "keyframe_indices", "ref_blocks", "codecopsd_ref_keep"),
             output_params=("packed",)
         )
 
@@ -902,8 +919,8 @@ class MiniMaxH3Unit_PackedSequenceBuilder(PipelineUnit):
             "seq_len": seq_len,
         }
 
-    def process(self, pipe: MiniMaxH3Pipeline, prompt_embeds, video_latents, audio_latents, text_token_tags=None, keyframe_cond_anchor=None, keyframe_indices=None, ref_blocks=None):
-        text_len = prompt_embeds.shape[0]
+    def process(self, pipe: MiniMaxH3Pipeline, prompt_embeds, video_latents, audio_latents, text_token_tags=None, keyframe_cond_anchor=None, keyframe_indices=None, ref_blocks=None, codecopsd_ref_keep=None, codecopsd_text_keep=None):
+        text_len = len(codecopsd_text_keep) if codecopsd_text_keep is not None else prompt_embeds.shape[0]
         video_latent_t, latent_h, latent_w = video_latents.shape[2:]
         audio_latent_t = audio_latents.shape[-1]
         if ref_blocks is not None:
@@ -911,6 +928,8 @@ class MiniMaxH3Unit_PackedSequenceBuilder(PipelineUnit):
         else:
             packed = self._build_packed_fl2va(pipe, text_len, video_latent_t, latent_h, latent_w, audio_latent_t, keyframe_indices if keyframe_cond_anchor is not None else [])
 
+        if codecopsd_ref_keep is not None:
+            prune_packed(packed, codecopsd_ref_keep, codecopsd_text_keep, self._aligned_seq_len)
         packed["token_tags"][packed["text_pos"]] = text_token_tags.cpu()
         if pipe.device == "mps":
             packed["img_position_ids"] = packed["img_position_ids"].to(torch.float32)
@@ -1066,6 +1085,7 @@ def model_fn_minimax_h3(
     use_gradient_checkpointing=False,
     use_gradient_checkpointing_offload=False,
     return_video_features=False,
+    codecopsd=False,
     **kwargs,
 ):
     t_video = 1.0 - float(timestep_video) / 1000
@@ -1140,6 +1160,8 @@ def model_fn_minimax_h3(
     else:
         control_hints = None
 
+    # The CodecOPSD LoRA residual is only applied to the (pruned) reference rows.
+    dit.codecopsd_rows = img_pos[:cond_rows_count] if codecopsd and ref_visual_anchor is not None else None
     prediction = dit(
         x=x,
         audio_x=audio_x,
