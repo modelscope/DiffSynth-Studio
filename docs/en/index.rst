@@ -80,6 +80,17 @@ Welcome to DiffSynth-Studio's Documentation
 
 .. toctree::
    :maxdepth: 2
+   :caption: Model Quantization
+
+   Quantization/overview
+   Quantization/entropack
+   Quantization/bitsandbytes
+   Quantization/torchao
+   Quantization/comfy_kitchen
+   Quantization/deep_gemm
+
+.. toctree::
+   :maxdepth: 2
    :caption: Model Integration
 
    Developer_Guide/Integrating_Your_Model

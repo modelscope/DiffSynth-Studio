@@ -4,6 +4,8 @@
 
 本文以 `Z-Image` 为例介绍量化的使用。如果你希望把 `diffsynth.core.quant` 用到自己的代码库中，请参考 [`diffsynth.core.quant` API 文档](../API_Reference/core/quant.md)。
 
+各后端的功能对比和配置示例见[量化概览](../Quantization/overview.md)。
+
 > **量化 与 显存管理 FP8 的区别**
 >
 > [显存管理](./VRAM_management.md)中的 FP8 通过 `offload_dtype` / `onload_dtype` 等参数控制权重在显存中的存储精度，作用于全部参数、不依赖第三方库，但只有简单的 FP8 转换。
