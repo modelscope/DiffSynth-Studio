@@ -110,7 +110,7 @@ def convert_state_dict_to_keys_dict(state_dict):
     for k, v in state_dict.items():
         if isinstance(v, torch.Tensor):
             keys_dict[k] = list(v.shape)
-        else:
+        elif isinstance(v, dict):
             keys_dict[k] = convert_state_dict_to_keys_dict(v)
     return keys_dict
 
