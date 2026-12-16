@@ -479,6 +479,7 @@ class ViduS3AvatarMoEDiT(nn.Module):
     def precompute(self, timesteps, device, dtype):
         if self._adaln_precomputed:
             return
+        self.adaln_timesteps = timesteps * 1000
         times = timesteps.to(device=device, dtype=torch.float32)
         embeddings = tuple(self.timestep_embed(time.reshape(1).to(dtype)) for time in times)
         for block in self.vidu_blocks:

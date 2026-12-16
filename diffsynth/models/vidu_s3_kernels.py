@@ -185,6 +185,22 @@ def temporal_rotary(
     return RotaryPhases(cosine, sine, (dim,))
 
 
+class _RotaryFunction(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, phases, fused, low_precision, output_dtype):
+        ctx.save_for_backward(phases.cos, phases.sin)
+        ctx.widths, ctx.input_dtype = phases.widths, x.dtype
+        return _apply_rotary_triton(x, phases, fused, low_precision, output_dtype)
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        # For fixed phases, the input gradient is the transpose rotation.
+        cos, sin = ctx.saved_tensors
+        phases = RotaryPhases(cos, -sin, ctx.widths)
+        grad_input = apply_rotary(grad_output, phases, output_dtype=ctx.input_dtype)
+        return grad_input, None, None, None, None
+
+
 def apply_rotary(
     x: Tensor, phases: RotaryPhases, *, fused: bool = False, low_precision: bool = False,
     output_dtype: torch.dtype | None = None,
@@ -194,6 +210,12 @@ def apply_rotary(
     Segment rotations set low_precision=True: both products and their sum round
     to the input dtype. Fused spatial rotations use FP32 fma instead.
     """
+    if torch.is_grad_enabled() and x.requires_grad:
+        return _RotaryFunction.apply(x, phases, fused, low_precision, output_dtype)
+    return _apply_rotary_triton(x, phases, fused, low_precision, output_dtype)
+
+
+def _apply_rotary_triton(x, phases, fused, low_precision, output_dtype):
     if not x.is_cuda or x.ndim not in (3, 4):
         raise ValueError("RoPE requires a CUDA tensor shaped [T,H,D] or [B,H,T,D]")
     tokens = x.shape[0] if x.ndim == 3 else x.shape[2]

@@ -20,7 +20,7 @@ from ..models.vidu_s3_audio_vae import ViduS3AudioVAE
 from ..models.vidu_s3_light_vae import ViduS3LightVAE
 from ..models.wan_video_vae import WanVideoVAE38
 from ..models.vidu_s3_kernels import video_rotary, temporal_rotary
-from ..utils.data.audio import convert_to_stereo
+from ..utils.data.audio import convert_to_stereo, resample_waveform
 
 
 HEAD_SECONDS = 1 / 6
@@ -52,7 +52,9 @@ class ViduS3AvatarPipeline(BasePipeline):
             ViduS3AvatarUnit_PromptEmbedder(),
             ViduS3AvatarUnit_NoiseInitializer(),
             ViduS3AvatarUnit_InputImageEmbedder(),
+            ViduS3AvatarUnit_InputVideoEmbedder(),
             ViduS3AvatarUnit_InputAudioEmbedder(),
+            ViduS3AvatarUnit_TrainingChunk(),
         ]
         self.backbone_units = [ViduS3AvatarUnit_MoEConditioner(), ViduS3AvatarUnit_DenseConditioner()]
         self.refiner_units = [ViduS3AvatarUnit_RefinerConditioner()]
@@ -101,6 +103,7 @@ class ViduS3AvatarPipeline(BasePipeline):
         time_ranges: list[list[float]],
         first_frame: Image.Image,
         audio: torch.Tensor,
+        audio_sample_rate: int = AUDIO_SAMPLE_RATE,
         references: list[list[Image.Image]] | None = None,
         reference_time_ranges: list[list[float]] | None = None,
         duration: float = 10,
@@ -111,8 +114,10 @@ class ViduS3AvatarPipeline(BasePipeline):
         progress_bar_cmd: Callable = tqdm,
         kv_compress_config: list | dict | None = None,
     ):
+        self.scheduler.set_timesteps(special_case="avatar")
         inputs_shared = {
-            "prompts": prompts, "time_ranges": time_ranges, "first_frame": first_frame, "audio": audio,
+            "prompts": prompts, "time_ranges": time_ranges, "first_frame": first_frame,
+            "audio": (audio, audio_sample_rate),
             "references": references, "reference_time_ranges": reference_time_ranges, "duration": duration,
             "height": height, "width": width, "seed": seed,
             "rand_device": rand_device, "cfg_scale": 1.0,
@@ -132,7 +137,8 @@ class ViduS3AvatarPipeline(BasePipeline):
         height=512,
         width=512,
         first_frame=None,
-        audio=None,
+        audio: torch.Tensor | None = None,
+        audio_sample_rate: int = AUDIO_SAMPLE_RATE,
         seed=42,
         rand_device="cpu",
         progress_bar_cmd=tqdm,
@@ -143,12 +149,15 @@ class ViduS3AvatarPipeline(BasePipeline):
         first_frame anchors the first refined window; when None every frame,
         including the first, is refined.
         """
+        self.scheduler.set_timesteps(special_case="avatar")
         num_frames = 1 + ((len(video) - 1) // 12) * 12
         duration = (num_frames - 1) / 24
         if audio is None:
+            audio_sample_rate = AUDIO_SAMPLE_RATE
             audio = torch.zeros(1, 2, round(duration * AUDIO_SAMPLE_RATE))
         inputs = {"video": video, "first_frame": first_frame,
-                  "references": None, "reference_time_ranges": None, "audio": audio,
+                  "references": None, "reference_time_ranges": None,
+                  "audio": (audio, audio_sample_rate),
                   "duration": duration, "height": height, "width": width, "seed": seed,
                   "rand_device": rand_device, "cfg_scale": 1.0}
         for unit in self.refine_units:
@@ -159,10 +168,9 @@ class ViduS3AvatarPipeline(BasePipeline):
     def denoise_backbone(self, inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd):
         self.dit.reset()
         self.dit.kv_compressor = build_kv_compressor(inputs_shared["kv_compress_config"])
-        self.scheduler.set_timesteps(special_case="avatar")
         self.load_models_to_device(self.in_iteration_models)
-        steps = self.scheduler.sigmas.flip(0)
-        self.dit.precompute(steps, inputs_shared["noise"].device, self.torch_dtype)
+        timesteps = self.scheduler.timesteps
+        self.dit.precompute(self.scheduler.sigmas.flip(0), inputs_shared["noise"].device, self.torch_dtype)
         inputs_shared["chunk_id"] = 0
         latents = []
         for chunk_id in progress_bar_cmd(range(1 + round(inputs_shared["duration"] * 2)), desc="Avatar backbone"):
@@ -171,16 +179,15 @@ class ViduS3AvatarPipeline(BasePipeline):
                 inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
             video = inputs_shared["chunk_video"]
             if chunk_id == 0:
-                self.model_fn(self.dit, video, 0, True, **inputs_shared)
+                self.model_fn(self.dit, video, timesteps[-1], write=True, **inputs_shared)
             else:
                 clean_sink = chunk_id <= (self.dit.sink_frames - 1) // BODY_FRAMES
-                for progress_id in range(len(steps) - 1):
-                    step_id = len(steps) - 1 - progress_id
-                    write = step_id == 1 and not clean_sink
-                    velocity = self.model_fn(self.dit, video.to(self.torch_dtype), step_id, write, **inputs_shared)
+                for progress_id, timestep in enumerate(timesteps[:-1]):
+                    write = progress_id == len(timesteps) - 2 and not clean_sink
+                    velocity = self.model_fn(self.dit, video.to(self.torch_dtype), timestep, write=write, **inputs_shared)
                     video = self.step(self.scheduler, video, progress_id, velocity)
                 if clean_sink:
-                    self.model_fn(self.dit, video.to(self.torch_dtype), 0, True, **inputs_shared)
+                    self.model_fn(self.dit, video.to(self.torch_dtype), timesteps[-1], write=True, **inputs_shared)
             latents.append(video.contiguous())
         self.dit.reset()
         return latents
@@ -218,7 +225,6 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
         pipe.load_models_to_device(self.onload_model_names)
         frames = 1 if chunk_id == 0 else BODY_FRAMES
         height, width = grid
-        head_dim = pipe.dit.patch_embed[0].out_features // pipe.dit.num_heads
 
         # Video
         if chunk_id == 0:
@@ -227,6 +233,16 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
             start = (chunk_id - 1) * frames * height * width
             video = noise[start:start + frames * height * width].to(noise.device, pipe.torch_dtype).float() \
                 .reshape(1, frames, height, width, 48).permute(0, 4, 1, 2, 3)
+
+        conditions = self.prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments)
+        return {"chunk_video": video, **conditions}
+
+    @staticmethod
+    def prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments=()):
+        frames = 1 if chunk_id == 0 else BODY_FRAMES
+        height, width = grid
+        head_dim = pipe.dit.patch_embed[0].out_features // pipe.dit.num_heads
+        device = audio_ref.device
 
         # Caption and audio
         prompt_time = max(0, chunk_id - 1) * 0.5
@@ -239,26 +255,26 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
         segment = next((s for s in reference_segments if s["start"] <= prompt_time < s["end"]), None)
         reference_latents = segment["latents"] if segment else ()
         ref_grids = [tuple(ref.shape[2:]) for ref in reference_latents]
-        ref_tensors = [ref[0, :, 0].flatten(1).T.to(noise.device, pipe.torch_dtype) for ref in reference_latents]
-        ref_rope = video_rotary(ref_grids, 0, head_dim, noise.device, mode="exp2", pinned=True) if ref_grids else None
+        ref_tensors = [ref[0, :, 0].flatten(1).T.to(device, pipe.torch_dtype) for ref in reference_latents]
+        ref_rope = video_rotary(ref_grids, 0, head_dim, device, mode="exp2", pinned=True) if ref_grids else None
         reference_ids = torch.tensor([i for i, shape in enumerate(ref_grids, 1) for _ in range(math.prod(shape))],
-                                     device=noise.device, dtype=torch.long)
+                                     device=device, dtype=torch.long)
 
         # RoPE
         history_frames = sum(kv_tokens(p[0], 0) for p in pipe.dit.history) // (height * width)
         history_audio = sum(kv_tokens(p[0], 2) for p in pipe.dit.history)
-        history_rope = video_rotary([(history_frames, height, width)], 0, head_dim, noise.device, mode="exp2")
-        video_rope = video_rotary([(frames, height, width)], history_frames, head_dim, noise.device, mode="exp2")
-        audio_rope = temporal_rotary(history_audio, len(dac), head_dim // 4, noise.device, mode="exp2",
+        history_rope = video_rotary([(history_frames, height, width)], 0, head_dim, device, mode="exp2")
+        video_rope = video_rotary([(frames, height, width)], history_frames, head_dim, device, mode="exp2")
+        audio_rope = temporal_rotary(history_audio, len(dac), head_dim // 4, device, mode="exp2",
                                      interpolation=pipe.dit.rope_interpolate_factor)
-        audio_history_rope = temporal_rotary(0, history_audio, head_dim // 4, noise.device, mode="exp2",
+        audio_history_rope = temporal_rotary(0, history_audio, head_dim // 4, device, mode="exp2",
                                              interpolation=pipe.dit.rope_interpolate_factor)
 
         # Conditions
         conditions = pipe.dit.prepare_conditions(
             caption, audio, torch.cat(ref_tensors) if ref_tensors else None,
             audio_rope, audio_history_rope, ref_rope, reference_ids)
-        return {"chunk_video": video, "conditions": conditions, "video_rope": video_rope, "history_rope": history_rope}
+        return {"conditions": conditions, "video_rope": video_rope, "history_rope": history_rope}
 
 
 class ViduS3AvatarUnit_MoEConditioner(PipelineUnit):
@@ -369,18 +385,13 @@ class ViduS3AvatarUnit_PromptEmbedder(PipelineUnit):
         input_ids = batch["input_ids"].to(device)
         attention_mask = batch["attention_mask"].to(device)
         hidden = pipe.text_encoder(input_ids, attention_mask)
-        text_dim = pipe.dit.c_embed.y_proj.in_features
         if hidden.ndim == 3 and hidden.shape[0] == 1:
             hidden = hidden[0]
-        if hidden.ndim != 2 or hidden.shape[1] != text_dim:
-            raise ValueError(f"prompt must have shape [1,T,{text_dim}] or [T,{text_dim}]")
         if attention_mask.ndim == 2 and attention_mask.shape[0] == 1:
             attention_mask = attention_mask[0]
         hidden = hidden[attention_mask.to(device=hidden.device, dtype=torch.bool)]
         if not len(hidden):
             raise ValueError("prompt must contain unmasked embeddings")
-        if len(hidden) > len(pipe.dit.c_embed.y_embedding):
-            raise ValueError("Prompt length is outside the checkpoint's caption capacity")
         return hidden
 
     def process(self, pipe, prompts, time_ranges, duration):
@@ -495,9 +506,11 @@ class ViduS3AvatarUnit_InputAudioEmbedder(PipelineUnit):
         return torch.cat([latents.to(device), speech.to(device)], dim=1)
 
     def process(self, pipe, audio, duration):
-        if audio is None:
+        if audio is None or audio[0] is None:
             raise ValueError("avatar requires driving audio")
         pipe.load_models_to_device(self.onload_model_names)
+        waveform, sample_rate = audio
+        audio = resample_waveform(waveform.float(), sample_rate, AUDIO_SAMPLE_RATE)
         audio = audio.unsqueeze(0) if audio.ndim == 2 else audio
         features = self.build_avatar_audio(audio, duration, pipe.audio_vae, pipe.wav2vec, pipe.device)
         audio_ref, speech_cond = features[:, :AUDIO_LATENT_CHANNELS], features[:, AUDIO_LATENT_CHANNELS:]
@@ -513,6 +526,8 @@ class ViduS3AvatarUnit_NoiseInitializer(PipelineUnit):
                          output_params=("noise", "refiner_noise"))
 
     def process(self, pipe, seed, rand_device, grid, duration):
+        if pipe.scheduler.training:
+            return {}
         height, width = grid
         n_decode = round(duration * 2)
         shape = (n_decode * BODY_FRAMES * height * width, 48)
@@ -520,6 +535,68 @@ class ViduS3AvatarUnit_NoiseInitializer(PipelineUnit):
         refiner_shape = (1 + n_decode * BODY_FRAMES, 48, height * 2, width * 2)
         refiner_noise = pipe.generate_noise(refiner_shape, seed=seed, rand_device=noise.device, torch_dtype=torch.float32)
         return {"noise": noise, "refiner_noise": refiner_noise}
+
+
+class ViduS3AvatarUnit_InputVideoEmbedder(PipelineUnit):
+    def __init__(self):
+        super().__init__(
+            input_params=("input_video", "height", "width"),
+            output_params=("clip_latents",),
+            onload_model_names=("vae",),
+        )
+
+    def process(self, pipe, input_video, height, width):
+        if not pipe.scheduler.training:
+            return {}
+        pipe.load_models_to_device(self.onload_model_names)
+        frames = [frame.convert("RGB").resize((width, height), Image.BICUBIC) for frame in input_video]
+        pixels = pipe.preprocess_video(frames, torch_dtype=torch.float32, device=pipe.device)
+        clip_latents = pipe.vae.encode([pixels[0].to(dtype=pipe.torch_dtype)], device=pipe.device, tiled=False).to(pipe.device)
+        return {"clip_latents": clip_latents}
+
+
+class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
+    """Sample one body chunk, prefill its history under no_grad, and expose only that chunk to the loss."""
+
+    def __init__(self):
+        super().__init__(
+            input_params=("clip_latents", "head_latent", "grid", "captions", "audio_ref", "speech_cond", "reference_segments"),
+            output_params=("input_latents", "conditions", "video_rope", "history_rope"),
+            onload_model_names=("dit",),
+        )
+
+    @staticmethod
+    def body_slice(clip_latents, chunk_id):
+        start = 1 + BODY_FRAMES * (chunk_id - 1)
+        return clip_latents[:, :, start:start + BODY_FRAMES]
+
+    def process(self, pipe, clip_latents, head_latent, grid, captions, audio_ref, speech_cond, reference_segments):
+        if not pipe.scheduler.training:
+            return {}
+        pipe.load_models_to_device(self.onload_model_names)
+        dit = pipe.dit
+        prepare_conditions = ViduS3AvatarUnit_DenseConditioner.prepare_conditions
+        reference_segments = reference_segments or ()
+        num_chunks = (clip_latents.shape[2] - 1) // BODY_FRAMES
+        k = torch.randint(1, num_chunks + 1, (1,)).item()
+        dit.reset()
+        dit.kv_compressor = None
+        timesteps = pipe.scheduler.timesteps
+        with torch.no_grad():
+            dit.precompute(pipe.scheduler.sigmas.flip(0), pipe.device, pipe.torch_dtype)
+            for j in range(k):
+                latents = head_latent if j == 0 else self.body_slice(clip_latents, j)
+                timestep = timesteps[-1]
+                if j >= dit.sink_chunks:
+                    # Rolling KV is written on the last denoising step.
+                    timestep = timesteps[-2]
+                    noise = torch.randn_like(latents)
+                    latents = pipe.scheduler.add_noise(latents, noise, timestep)
+                conditions = prepare_conditions(pipe, j, grid, captions, audio_ref, speech_cond, reference_segments)
+                pipe.model_fn(dit, latents, timestep, write=True, **conditions)
+        target = self.body_slice(clip_latents, k).contiguous()
+        conditions = prepare_conditions(pipe, k, grid, captions, audio_ref, speech_cond, reference_segments)
+        return {"input_latents": target, **conditions}
 
 
 def slice_audio_chunk(audio_ref, speech_cond, chunk_id):
@@ -535,20 +612,25 @@ def slice_audio_chunk(audio_ref, speech_cond, chunk_id):
 
 def model_fn_vidu_s3(
     dit,
-    video,
-    step,
-    write,
+    latents,
+    timestep,
+    write=False,
     prompt=None,
     audio=None,
     refs=None,
     conditions=None,
     video_rope=None,
     history_rope=None,
+    use_gradient_checkpointing=False,
+    use_gradient_checkpointing_offload=False,
     **kwargs,
 ):
+    step = (dit.adaln_timesteps - timestep.cpu()).abs().argmin().item()
     if isinstance(dit, ViduS3AvatarMoEDiT):
-        return dit(video, prompt, step, audio, refs, commit=write)
-    return dit(video, step, conditions, video_rope, history_rope, write=write)
+        return dit(latents, prompt, step, audio, refs, commit=write)
+    return dit(latents, step, conditions, video_rope, history_rope, write=write,
+               use_gradient_checkpointing=use_gradient_checkpointing,
+               use_gradient_checkpointing_offload=use_gradient_checkpointing_offload)
 
 
 def model_fn_vidu_s3_refiner(refiner, window_in, reference, audio, start, first, refiner_noise, **kwargs):

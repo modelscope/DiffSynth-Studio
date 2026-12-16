@@ -16,6 +16,7 @@ from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_
 from .vidu_s3_quant import ViduInt8Linear
 from .vidu_s3_kvcache import pack_kv, unpack_kv
 from ..core.vram.dtype_guard import DtypeGuardMixin
+from ..core.gradient import gradient_checkpoint_forward
 from ..core.attention import attention_forward
 
 
@@ -475,6 +476,7 @@ class ViduS3AvatarDiT(nn.Module):
     def precompute(self, timesteps, device, dtype):
         if self._adaln_precomputed:
             return
+        self.adaln_timesteps = timesteps * 1000
         embeddings = tuple(self.timestep_embed(torch.tensor([time], dtype=dtype, device=device)) for time in timesteps)
         for block in self.vidu_blocks:
             block.precompute_adaln(embeddings)
@@ -496,13 +498,17 @@ class ViduS3AvatarDiT(nn.Module):
         self.raw_audio = raw_audio
         return conditions
 
-    def forward(self, video, step: int, conditions, video_rope, history_rope, *, write: bool):
+    def forward(self, video, step: int, conditions, video_rope, history_rope, *, write: bool,
+                use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
         frames, height, width = video.shape[2:]
         tokens = self.patch_embed(video[0].permute(1, 2, 3, 0).flatten(0, 2))
         saved = []
         for i, (block, condition) in enumerate(zip(self.vidu_blocks, conditions)):
             layer = unpack_kv([part[i] for part in self.history], self.kv_compressor)
-            tokens, kv = block(tokens, step, condition, [KV(t[0], t[1]) for t in layer], video_rope, history_rope)
+            tokens, kv = gradient_checkpoint_forward(
+                block, use_gradient_checkpointing, use_gradient_checkpointing_offload,
+                tokens, step, condition, [KV(t[0], t[1]) for t in layer], video_rope, history_rope,
+            )
             if write:
                 audio_kv = self.raw_audio[i]
                 saved.append((kv.key, kv.value, audio_kv.key, audio_kv.value))
@@ -631,6 +637,7 @@ class ViduS3AvatarDiTPruned(ViduS3AvatarDiT):
     def precompute(self, timesteps, device, dtype):
         if self._adaln_precomputed:
             return
+        self.adaln_timesteps = timesteps * 1000
         for i, block in enumerate(self.vidu_blocks):
             block.register_buffer("x_modulation", self.x_modulation_table[i].to(device), persistent=False)
             block.register_buffer("a_modulation", self.a_modulation_table[i].to(device), persistent=False)
