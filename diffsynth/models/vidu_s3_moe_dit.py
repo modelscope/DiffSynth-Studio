@@ -373,10 +373,10 @@ class MoEBlock(nn.Module):
         return refs, caption, conditions
 
     def editing(
-        self, video, source, step: int, conditions, pos, history, cache_sink,
+        self, video, source, step: int | Tensor, conditions, pos, history, cache_sink,
         *, workspace: EditingAttentionWorkspace | None = None,
     ):
-        xs, xg, xms, xmg = self.x_modulation[step].unbind(0)
+        xs, xg, xms, xmg = self.x_modulation[step].unbind(-2)
         if source is not None:
             ss, sg, sms, smg = self.x_modulation[0].unbind(0)
         vx, sx, current = self.self_attention.editing(
@@ -413,7 +413,7 @@ class FinalLayer(nn.Module):
         ]), persistent=False)
         self.adaln_modulation = None
 
-    def forward(self, x: Tensor, step: int) -> Tensor:
+    def forward(self, x: Tensor, step: int | Tensor) -> Tensor:
         return self.linear(self.norm(x) * self.scale[step])
 
 
@@ -597,6 +597,7 @@ class ViduS3EditingMoEDiT(nn.Module):
         if self._adaln_precomputed:
             return
         times = timesteps.to(device=device, dtype=torch.float32)
+        self.adaln_timesteps = times * 1000
         embeddings = tuple(self.timestep_embed(time.reshape(1).to(dtype)) for time in times)
         for block in self.vidu_blocks:
             block.precompute_adaln(embeddings)
@@ -627,7 +628,7 @@ class ViduS3EditingMoEDiT(nn.Module):
             self.sink_frames,
         )
 
-    def forward(self, video, source, step: int, *, commit: bool):
+    def forward(self, video, source, step: int | Tensor, *, commit: bool):
         device, dtype = video.device, video.dtype
         frames, height, width = video.shape[2:]
         with torch.autocast(device.type, enabled=False):

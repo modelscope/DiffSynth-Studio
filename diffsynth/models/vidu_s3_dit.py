@@ -386,8 +386,8 @@ class DenseBlock(nn.Module):
             caption = caption + self.norm(self.c_mlp(self.norm(caption) * cms)) * cmg
         return reference, caption, conditions
 
-    def forward_editing(self, target, source, step: int, conditions, history, pos, *, cache_sink: bool):
-        xs, xg, xms, xmg = self.x_modulation[step].unbind(0)
+    def forward_editing(self, target, source, step: int | Tensor, conditions, history, pos, *, cache_sink: bool):
+        xs, xg, xms, xmg = self.x_modulation[step].unbind(-2)
         ns, ng, nms, nmg = self.x_modulation[0].unbind(0)
         vx, nx, video_kv = self.self_attention.forward_editing(
             self.norm(target) * xs, self.norm(source) * ns,
@@ -414,7 +414,7 @@ class FinalLayer(nn.Module):
             1 + self.adaln_modulation(time) for time in embeddings
         ]), persistent=False)
 
-    def forward(self, video: Tensor, step: int) -> Tensor:
+    def forward(self, video: Tensor, step: int | Tensor) -> Tensor:
         return self.linear(self.norm(video) * self.scale[step])
 
 
@@ -571,6 +571,7 @@ class ViduS3EditingDiT(nn.Module):
     def precompute(self, timesteps, device, dtype):
         if self._adaln_precomputed:
             return
+        self.adaln_timesteps = timesteps.to(device) * 1000
         embeddings = tuple(self.timestep_embed(torch.tensor([time], dtype=dtype, device=device)) for time in timesteps)
         for block in self.vidu_blocks:
             block.precompute_adaln(embeddings)
@@ -600,7 +601,8 @@ class ViduS3EditingDiT(nn.Module):
             sink,
         )
 
-    def forward(self, video, source, step: int, *, commit: bool):
+    def forward(self, video, source, step: int | Tensor, *, commit: bool,
+                use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
         device, dtype = video.device, video.dtype
         frames, height, width = video.shape[2:]
         video = self.patch_embed(video[0].permute(1, 2, 3, 0).flatten(0, 2))
@@ -610,7 +612,8 @@ class ViduS3EditingDiT(nn.Module):
         saved = []
         for i, block in enumerate(self.vidu_blocks):
             history = unpack_kv([part[i] for part in self.history], self.kv_compressor)
-            video, source, video_kv = block.forward_editing(
+            video, source, video_kv = gradient_checkpoint_forward(
+                block.forward_editing, use_gradient_checkpointing, use_gradient_checkpointing_offload,
                 video, source, step, self.conditions[i], history, pos, cache_sink=cache_sink,
             )
             if commit:
@@ -670,6 +673,7 @@ class ViduS3EditingDiTPruned(ViduS3EditingDiT):
     def precompute(self, timesteps, device, dtype):
         if self._adaln_precomputed:
             return
+        self.adaln_timesteps = timesteps.to(device) * 1000
         for i, block in enumerate(self.vidu_blocks):
             block.register_buffer("x_modulation", self.x_modulation_table[i].to(device), persistent=False)
             block.register_buffer("c_modulation", self.c_modulation_table[i].to(device), persistent=False)
