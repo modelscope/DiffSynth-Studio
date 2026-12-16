@@ -1,13 +1,14 @@
 """CodecOPSD reference-token sparsification for MiniMax-H3 Ref2VA.
 
-CodecOPSD keeps only the salient reference tokens: their saliency is estimated
-from the H.264 luma reconstruction, the dropped tokens are pruned from the
+CodecOPSD uses H.264 motion and residuals from the optional codecopsd-codec
+reader or estimates them from decoded luma. Dropped tokens are pruned from the
 Qwen3-VL text encoder and from the packed DiT sequence, and the CodecOPSD LoRA
 residual is applied to the remaining reference rows only.
 """
 
 from contextlib import contextmanager, ExitStack
 from functools import partial
+from importlib.util import find_spec
 import os
 from tempfile import TemporaryDirectory
 
@@ -30,14 +31,31 @@ def _luma_frames(source):
     )
 
 
-def _h264_luma(frames):
-    """Round-trip `frames` through H.264 and return decoded and original luma."""
+def _read_codec_signals(video, frames, token_starts):
+    """Pool coded 16x16 macroblocks into 32x32 tokens, then over each token's frames."""
+    from codecopsd_codec import read
+
+    width, height = frames[0].size
+    signals = read(video, len(frames), height, width, min(8, os.cpu_count() or 1))
+    motion_sq, residual, skip = (
+        np.frombuffer(buf, dtype).reshape(len(frames), height // 32, 2, width // 32, 2)
+        for buf, dtype in zip(signals, (np.int32, np.int32, np.uint8))
+    )
+    coded = skip == 0
+    motion_sq = np.maximum.reduceat((motion_sq * coded).max((2, 4)), token_starts)
+    residual = np.maximum.reduceat((residual * coded).sum((2, 4)), token_starts)
+    return torch.from_numpy(np.sqrt(motion_sq.astype(np.float32))), torch.from_numpy(residual).float() / (32 * 32)
+
+
+def _codec_signals(frames, token_starts):
+    """Use the CodecOPSD reader when available, otherwise estimate signals from luma."""
     _, height = frames[0].size
     picture = len(frames) == 1
     gop = 1 if picture else 250
     preset, crf = ("superfast", "35") if picture else ("ultrafast", "33")
     with TemporaryDirectory() as directory:
-        video = os.path.join(directory, "codecopsd.h264")
+        use_reader = find_spec("codecopsd_codec") is not None
+        video = os.path.join(directory, "codecopsd.mp4" if use_reader else "codecopsd.h264")
         writer = imageio.get_writer(
             video, format="FFMPEG", fps=16, codec="libx264", pixelformat="yuv444p",
             macro_block_size=1, ffmpeg_log_level="error",
@@ -49,11 +67,13 @@ def _h264_luma(frames):
         for frame in frames:
             writer.append_data(np.asarray(frame))
         writer.close()
+        if use_reader:
+            return _read_codec_signals(video, frames, token_starts)
         decoded = np.stack([np.asarray(frame) for frame in _luma_frames(video)])
     first = np.stack([np.asarray(frame) for frame in _luma_frames(iio.imwrite("<bytes>", np.asarray(frames[0]), extension=".png"))])
     if decoded.shape[0] != len(frames):
         raise RuntimeError("Unexpected frame count from the CodecOPSD H.264 round-trip.")
-    return torch.from_numpy(decoded)[:, None], torch.from_numpy(first)[:, None]
+    return _estimate_codec_signals(torch.from_numpy(decoded)[:, None], torch.from_numpy(first)[:, None], token_starts)
 
 
 def _match_motion(current, previous):
@@ -67,18 +87,17 @@ def _match_motion(current, previous):
     return distances[best], costs.gather(0, best[None]).squeeze(0)
 
 
-def _codec_signals(frames, token_starts):
-    decoded, first = _h264_luma(frames)
+def _estimate_codec_signals(decoded, first, token_starts):
     error = (decoded[:1].float() - first).abs()
     residuals = [F.avg_pool2d(error, 32)[0, 0]]
     motions = [torch.zeros_like(residuals[0])]
-    if len(frames) > 1:
+    if len(decoded) > 1:
         luma = F.avg_pool2d(decoded.float(), 4)
-        for i in range(1, len(frames)):
+        for i in range(1, len(decoded)):
             motion, residual = _match_motion(luma[i:i + 1], luma[i - 1:i])
             motions.append(motion)
             residuals.append(residual)
-    ends = [*token_starts[1:], len(frames)]
+    ends = [*token_starts[1:], len(decoded)]
     motion = torch.stack(motions)
     residual = torch.stack(residuals)
     return (
@@ -96,7 +115,7 @@ def _percentile_rank(values):
 
 
 def _reference_token_masks(frames, token_starts):
-    """Approximate CodecOPSD reference masks from reconstructed luma and block matching."""
+    """Compute the DiT and VLM reference masks from H.264 signals."""
     width, height = frames[0].size
     motion, residual = _codec_signals(frames, token_starts)
     if len(frames) == 1:
