@@ -156,6 +156,7 @@ class Conditions(NamedTuple):
     reference: KV | None
     audio: KV
     caption: KV
+    context: KV | None = None
 
 
 class EditingConditions(NamedTuple):
@@ -209,8 +210,7 @@ class DenseAttention(nn.Module):
         self.c_proj = None if last else nn.Linear(hidden, hidden, bias=False, dtype=dtype)
         self.r_embed = nn.Embedding(reference_embeddings, self.head_dim, dtype=dtype) if reference_embeddings else None
 
-    def prepare_conditions(self, caption, audio, reference, history, audio_rope, history_rope,
-                           ref_rope, reference_ids):
+    def prepare_conditions(self, caption, audio, history, audio_rope, history_rope):
         shape = (self.heads, 3, self.head_dim)
         cq, ck, cv = self.c_qkv(caption).unflatten(-1, shape).unbind(-2)
         cq, ck, cv = self.c_q_layernorm(cq), self.c_k_layernorm(ck), cv.contiguous()
@@ -231,19 +231,19 @@ class DenseAttention(nn.Module):
             values.insert(0, hv)
         out = attention_forward(aq[None], torch.cat(keys)[None], torch.cat(values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
         audio_out = self.a_proj(out.flatten(1))
+        return caption_out, audio_out, KV(ck, cv), audio_kv, raw_audio
 
-        reference_out, ref_kv = None, None
-        if reference is not None:
-            rq, rk, rv = self.x_qkv(reference).unflatten(-1, shape).unbind(-2)
-            rq = apply_rotary(self.q_layernorm(rq), ref_rope)
-            rk, rv = apply_rotary(self.k_layernorm(rk), ref_rope), rv.contiguous()
-            if self.r_embed is not None:
-                identity = self.r_embed(reference_ids).unsqueeze(1)
-                rq, rk = rq + identity, rk + identity
-            ref_kv = KV(rk, rv)
-            out = attention_forward(rq[None], rk[None], rv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
-            reference_out = self.x_proj(out.flatten(1))
-        return caption_out, audio_out, reference_out, Conditions(ref_kv, audio_kv, KV(ck, cv)), raw_audio
+    def prepare_reference(self, reference, rope, reference_ids, segment=None):
+        q, k, v = self.x_qkv(reference).unflatten(-1, (self.heads, 3, self.head_dim)).unbind(-2)
+        q = apply_rotary(self.q_layernorm(q), rope)
+        k, v = apply_rotary(self.k_layernorm(k), rope), v.contiguous()
+        if segment is not None:
+            q, k = apply_rotary(q, segment), apply_rotary(k, segment)
+        if self.r_embed is not None:
+            identity = self.r_embed(reference_ids).unsqueeze(1)
+            q, k = q + identity, k + identity
+        out = attention_forward(q[None], k[None], v[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
+        return self.x_proj(out.flatten(1)), KV(k, v)
 
     def forward(self, video, conditions: Conditions, history: list[KV], video_rope, history_rope):
         q, k, v = self.x_qkv(video).unflatten(-1, (self.heads, 3, self.head_dim)).unbind(-2)
@@ -254,9 +254,10 @@ class DenseAttention(nn.Module):
         if identity is not None:
             q, k = q + identity, k + identity
         keys, values = [], []
-        if conditions.reference is not None:
-            keys.append(conditions.reference.key)
-            values.append(conditions.reference.value)
+        for kv in (conditions.reference, conditions.context):
+            if kv is not None:
+                keys.append(kv.key)
+                values.append(kv.value)
         if history:
             hk, hv = (torch.cat(parts) for parts in zip(*history))
             hk = apply_rotary(hk, history_rope)
@@ -345,27 +346,25 @@ class DenseBlock(nn.Module):
             self.register_buffer("a_modulation", torch.cat(self.a_adamod(embeddings[0]), dim=0), persistent=False)
         self.register_buffer("c_modulation", torch.cat(self.c_adamod(embeddings[0]), dim=0), persistent=False)
 
-    def prepare_conditions(self, caption, audio, reference, history, audio_rope, history_rope,
-                           ref_rope, reference_ids):
+    def prepare_conditions(self, caption, audio, history, audio_rope, history_rope):
         cs, cg, cms, cmg = self.c_modulation.unbind(0)
         aas, ag, ams, amg = self.a_modulation.unbind(0)
-        reference_input = None
-        if reference is not None:
-            rs, rg, rms, rmg = self.x_modulation[0].unbind(0)
-            reference_input = self.norm(reference) * rs
-        cx, ax, rx, conditions, raw_audio = self.self_attention.prepare_conditions(
-            self.norm(caption) * cs, self.norm(audio) * aas, reference_input,
-            history, audio_rope, history_rope, ref_rope, reference_ids,
+        cx, ax, caption_kv, audio_kv, raw_audio = self.self_attention.prepare_conditions(
+            self.norm(caption) * cs, self.norm(audio) * aas, history, audio_rope, history_rope,
         )
         if self.c_mlp is not None:
             caption = caption + self.norm(cx) * cg
             caption = caption + self.norm(self.c_mlp(self.norm(caption) * cms)) * cmg
         audio = audio + self.norm(ax) * ag
         audio = audio + self.norm(self.a_mlp(self.norm(audio) * ams)) * amg
-        if reference is not None:
-            reference = reference + self.norm(rx) * rg
-            reference = reference + self.norm(self.x_mlp(self.norm(reference) * rms)) * rmg
-        return caption, audio, reference, conditions, raw_audio
+        return caption, audio, caption_kv, audio_kv, raw_audio
+
+    def prepare_reference(self, reference, rope, reference_ids, segment=None):
+        rs, rg, rms, rmg = self.x_modulation[0].unbind(0)
+        rx, kv = self.self_attention.prepare_reference(self.norm(reference) * rs, rope, reference_ids, segment)
+        reference = reference + self.norm(rx) * rg
+        reference = reference + self.norm(self.x_mlp(self.norm(reference) * rms)) * rmg
+        return reference, kv
 
     def forward(self, video, step: int, conditions, history, video_rope, history_rope):
         scale, gate, mlp_scale, mlp_gate = self.x_modulation[step].unbind(0)
@@ -484,17 +483,25 @@ class ViduS3AvatarDiT(nn.Module):
         self._adaln_precomputed = True
 
     def prepare_conditions(self, caption, audio, reference, audio_rope, history_rope,
-                           ref_rope, reference_ids):
+                           ref_rope, reference_ids, context=None, video_rope=None):
         caption, audio = self.c_embed(caption), self.a_embed(audio)
         reference = self.patch_embed(reference) if reference is not None else None
+        if context is not None:
+            context = self.patch_embed(context)
+            context_ids = torch.zeros(1, dtype=torch.long, device=context.device)
+            context_segment = temporal_rotary(1, 1, context.shape[-1] // self.num_heads, context.device, mode="exp2")
         conditions, raw_audio = [], []
         for i, block in enumerate(self.vidu_blocks):
             layer = unpack_kv([part[i] for part in self.history], self.kv_compressor)
-            caption, audio, reference, condition, audio_kv = block.prepare_conditions(
-                caption, audio, reference, [KV(t[2], t[3]) for t in layer],
-                audio_rope, history_rope, ref_rope, reference_ids)
-            conditions.append(condition)
-            raw_audio.append(audio_kv)
+            caption, audio, caption_kv, audio_kv, raw_kv = block.prepare_conditions(
+                caption, audio, [KV(t[2], t[3]) for t in layer], audio_rope, history_rope)
+            ref_kv, context_kv = None, None
+            if reference is not None:
+                reference, ref_kv = block.prepare_reference(reference, ref_rope, reference_ids)
+            if context is not None:
+                context, context_kv = block.prepare_reference(context, video_rope, context_ids, context_segment)
+            conditions.append(Conditions(ref_kv, audio_kv, caption_kv, context_kv))
+            raw_audio.append(raw_kv)
         self.raw_audio = raw_audio
         return conditions
 

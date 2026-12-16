@@ -53,6 +53,7 @@ class ViduS3AvatarPipeline(BasePipeline):
             ViduS3AvatarUnit_NoiseInitializer(),
             ViduS3AvatarUnit_InputImageEmbedder(),
             ViduS3AvatarUnit_InputVideoEmbedder(),
+            ViduS3AvatarUnit_ContextVideoEmbedder(),
             ViduS3AvatarUnit_InputAudioEmbedder(),
             ViduS3AvatarUnit_TrainingChunk(),
         ]
@@ -113,6 +114,7 @@ class ViduS3AvatarPipeline(BasePipeline):
         rand_device: str = "cpu",
         progress_bar_cmd: Callable = tqdm,
         kv_compress_config: list | dict | None = None,
+        context_video: list[Image.Image] | None = None,
     ):
         self.scheduler.set_timesteps(special_case="avatar")
         inputs_shared = {
@@ -121,7 +123,7 @@ class ViduS3AvatarPipeline(BasePipeline):
             "references": references, "reference_time_ranges": reference_time_ranges, "duration": duration,
             "height": height, "width": width, "seed": seed,
             "rand_device": rand_device, "cfg_scale": 1.0,
-            "kv_compress_config": kv_compress_config,
+            "kv_compress_config": kv_compress_config, "context_video": context_video,
         }
         inputs_posi, inputs_nega = {}, {}
         for unit in self.units:
@@ -214,12 +216,12 @@ class ViduS3AvatarPipeline(BasePipeline):
 class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
     def __init__(self):
         super().__init__(
-            input_params=("chunk_id", "noise", "grid", "captions", "audio_ref", "speech_cond", "reference_segments", "head_latent"),
+            input_params=("chunk_id", "noise", "grid", "captions", "audio_ref", "speech_cond", "reference_segments", "head_latent", "context_latents"),
             output_params=("chunk_video", "conditions", "video_rope", "history_rope"),
             onload_model_names=("dit",),
         )
 
-    def process(self, pipe, chunk_id, noise, grid, captions, audio_ref, speech_cond, reference_segments, head_latent):
+    def process(self, pipe, chunk_id, noise, grid, captions, audio_ref, speech_cond, reference_segments, head_latent, context_latents=None):
         if not isinstance(pipe.dit, ViduS3AvatarDiT):
             return {}
         pipe.load_models_to_device(self.onload_model_names)
@@ -234,11 +236,11 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
             video = noise[start:start + frames * height * width].to(noise.device, pipe.torch_dtype).float() \
                 .reshape(1, frames, height, width, 48).permute(0, 4, 1, 2, 3)
 
-        conditions = self.prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments)
+        conditions = self.prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments, context_latents)
         return {"chunk_video": video, **conditions}
 
     @staticmethod
-    def prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments=()):
+    def prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments=(), context_latents=None):
         frames = 1 if chunk_id == 0 else BODY_FRAMES
         height, width = grid
         head_dim = pipe.dit.patch_embed[0].out_features // pipe.dit.num_heads
@@ -270,10 +272,16 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
         audio_history_rope = temporal_rotary(0, history_audio, head_dim // 4, device, mode="exp2",
                                              interpolation=pipe.dit.rope_interpolate_factor)
 
+        # Slice by absolute chunk index, but share the current video's rolling RoPE.
+        context = None
+        if context_latents is not None and chunk_id > 0:
+            chunk = ViduS3AvatarUnit_TrainingChunk.body_slice(context_latents, chunk_id)
+            context = chunk[0].permute(1, 2, 3, 0).flatten(0, 2).to(device, pipe.torch_dtype)
+
         # Conditions
         conditions = pipe.dit.prepare_conditions(
             caption, audio, torch.cat(ref_tensors) if ref_tensors else None,
-            audio_rope, audio_history_rope, ref_rope, reference_ids)
+            audio_rope, audio_history_rope, ref_rope, reference_ids, context, video_rope)
         return {"conditions": conditions, "video_rope": video_rope, "history_rope": history_rope}
 
 
@@ -545,14 +553,38 @@ class ViduS3AvatarUnit_InputVideoEmbedder(PipelineUnit):
             onload_model_names=("vae",),
         )
 
+    @staticmethod
+    def encode_video(pipe, video, height, width):
+        frames = [frame.convert("RGB").resize((width, height), Image.BICUBIC) for frame in video]
+        pixels = pipe.preprocess_video(frames, torch_dtype=torch.float32, device=pipe.device)
+        return pipe.vae.encode([pixels[0].to(dtype=pipe.torch_dtype)], device=pipe.device, tiled=False).to(pipe.device)
+
     def process(self, pipe, input_video, height, width):
         if not pipe.scheduler.training:
             return {}
         pipe.load_models_to_device(self.onload_model_names)
-        frames = [frame.convert("RGB").resize((width, height), Image.BICUBIC) for frame in input_video]
-        pixels = pipe.preprocess_video(frames, torch_dtype=torch.float32, device=pipe.device)
-        clip_latents = pipe.vae.encode([pixels[0].to(dtype=pipe.torch_dtype)], device=pipe.device, tiled=False).to(pipe.device)
-        return {"clip_latents": clip_latents}
+        return {"clip_latents": self.encode_video(pipe, input_video, height, width)}
+
+
+class ViduS3AvatarUnit_ContextVideoEmbedder(PipelineUnit):
+    def __init__(self):
+        super().__init__(
+            input_params=("context_video", "height", "width", "duration"),
+            output_params=("context_latents",),
+            onload_model_names=("vae",),
+        )
+
+    def process(self, pipe, context_video, height, width, duration):
+        if context_video is None:
+            return {}
+        if isinstance(pipe.dit, ViduS3AvatarMoEDiT):
+            raise ValueError("context_video is only supported by Avatar-Mini.")
+        num_frames = 1 + round(duration * pipe.fps)
+        if len(context_video) != num_frames:
+            raise ValueError(f"context_video must contain {num_frames} frames including the first frame.")
+        pipe.load_models_to_device(self.onload_model_names)
+        context_latents = ViduS3AvatarUnit_InputVideoEmbedder.encode_video(pipe, context_video, height, width)
+        return {"context_latents": context_latents}
 
 
 class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
@@ -560,7 +592,7 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
 
     def __init__(self):
         super().__init__(
-            input_params=("clip_latents", "head_latent", "grid", "captions", "audio_ref", "speech_cond", "reference_segments"),
+            input_params=("clip_latents", "head_latent", "grid", "captions", "audio_ref", "speech_cond", "reference_segments", "context_latents"),
             output_params=("input_latents", "conditions", "video_rope", "history_rope"),
             onload_model_names=("dit",),
         )
@@ -570,7 +602,7 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
         start = 1 + BODY_FRAMES * (chunk_id - 1)
         return clip_latents[:, :, start:start + BODY_FRAMES]
 
-    def process(self, pipe, clip_latents, head_latent, grid, captions, audio_ref, speech_cond, reference_segments):
+    def process(self, pipe, clip_latents, head_latent, grid, captions, audio_ref, speech_cond, reference_segments, context_latents=None):
         if not pipe.scheduler.training:
             return {}
         pipe.load_models_to_device(self.onload_model_names)
@@ -592,10 +624,10 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
                     timestep = timesteps[-2]
                     noise = torch.randn_like(latents)
                     latents = pipe.scheduler.add_noise(latents, noise, timestep)
-                conditions = prepare_conditions(pipe, j, grid, captions, audio_ref, speech_cond, reference_segments)
+                conditions = prepare_conditions(pipe, j, grid, captions, audio_ref, speech_cond, reference_segments, context_latents)
                 pipe.model_fn(dit, latents, timestep, write=True, **conditions)
         target = self.body_slice(clip_latents, k).contiguous()
-        conditions = prepare_conditions(pipe, k, grid, captions, audio_ref, speech_cond, reference_segments)
+        conditions = prepare_conditions(pipe, k, grid, captions, audio_ref, speech_cond, reference_segments, context_latents)
         return {"input_latents": target, **conditions}
 
 
