@@ -59,13 +59,19 @@ def _apply_rope(x: torch.Tensor, freqs: torch.Tensor) -> torch.Tensor:
     return torch.cat((x_rot, x_pass), dim=-1)
 
 
+def _gather_adaln_rows(table, indices):
+    if torch.is_grad_enabled() and table.requires_grad:
+        # Promote before the gather: the backward scatter-add accumulates in the table dtype, where bf16 stalls at 256.
+        return table.float().index_select(0, indices).to(table.dtype)
+    return table.index_select(0, indices)
+
+
 def _modulate_scale_shift(x, shift, scale, indices):
-    # Cast back to x: index_select on the AdaLN params can promote the expression.
-    return (x * (1.0 + scale.index_select(0, indices)) + shift.index_select(0, indices)).to(x.dtype)
+    return (x * (1.0 + _gather_adaln_rows(scale, indices)) + _gather_adaln_rows(shift, indices)).to(x.dtype)
 
 
 def _modulate_gate(x, gate, other, indices):
-    return (x + gate.index_select(0, indices) * other).to(x.dtype)
+    return (x + _gather_adaln_rows(gate, indices) * other).to(x.dtype)
 
 
 def _sdpa_varlen_attention(q, k, v, cu_seqlens, softmax_scale):
