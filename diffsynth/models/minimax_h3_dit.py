@@ -60,17 +60,10 @@ def _apply_rope(x: torch.Tensor, freqs: torch.Tensor) -> torch.Tensor:
 
 
 def _gather_adaln_rows(table, indices):
-    needs_grad = torch.is_grad_enabled() and table.requires_grad
-    if not needs_grad or table.dtype not in (torch.bfloat16, torch.float16):
-        return table.index_select(0, indices)
-
-    # Many tokens share a row. index_select backward can round each addition
-    # to the table dtype. CUDA embedding reduces long inputs in FP32 without
-    # materializing a full FP32 token tensor. Its small-input kernel (up to
-    # 3072 indices in PyTorch 2.10) can still round partial sums.
-    if table.is_cuda and indices.numel() > 3072:
-        return nn.functional.embedding(indices, table)
-    return nn.functional.embedding(indices, table.float()).to(table.dtype)
+    if torch.is_grad_enabled() and table.requires_grad:
+        # Promote before the gather: the backward scatter-add accumulates in the table dtype, where bf16 stalls at 256.
+        return table.float().index_select(0, indices).to(table.dtype)
+    return table.index_select(0, indices)
 
 
 def _modulate_scale_shift(x, shift, scale, indices):
