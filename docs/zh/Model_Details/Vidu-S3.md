@@ -310,6 +310,7 @@ Vidu-S3 的 Avatar-Mini 通过 [`train.py`](https://github.com/modelscope/DiffSy
     * 梯度配置
         * `--use_gradient_checkpointing` — 是否启用 gradient checkpointing。
         * `--use_gradient_checkpointing_offload` — 是否将梯度检查点卸载到 CPU 内存。
+        * `--enable_grad_on_past_chunks` — 默认开启。目标块的损失通过 KV 缓存回传到所有历史块，显存占用随历史长度增加。使用 `--no-enable_grad_on_past_chunks` 可仅对目标块反向传播。双阶段训练时可在 `sft:train` 阶段切换，无需重新生成缓存。
         * `--gradient_accumulation_steps` — 梯度累积步数。
     * 分辨率配置
         * `--height` — 视频帧高度。与 `--width` 同时留空时使用动态分辨率。

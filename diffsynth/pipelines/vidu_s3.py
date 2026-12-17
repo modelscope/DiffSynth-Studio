@@ -240,7 +240,8 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
         return {"chunk_video": video, **conditions}
 
     @staticmethod
-    def prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments=(), context_latents=None):
+    def prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments=(), context_latents=None,
+                           use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
         frames = 1 if chunk_id == 0 else BODY_FRAMES
         height, width = grid
         head_dim = pipe.dit.patch_embed[0].out_features // pipe.dit.num_heads
@@ -281,7 +282,10 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
         # Conditions
         conditions = pipe.dit.prepare_conditions(
             caption, audio, torch.cat(ref_tensors) if ref_tensors else None,
-            audio_rope, audio_history_rope, ref_rope, reference_ids, context, video_rope)
+            audio_rope, audio_history_rope, ref_rope, reference_ids, context, video_rope,
+            use_gradient_checkpointing=use_gradient_checkpointing,
+            use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
+        )
         return {"conditions": conditions, "video_rope": video_rope, "history_rope": history_rope}
 
 
@@ -589,11 +593,12 @@ class ViduS3AvatarUnit_ContextVideoEmbedder(PipelineUnit):
 
 
 class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
-    """Sample one body chunk, prefill its history under no_grad, and expose only that chunk to the loss."""
+    """Sample one body chunk for the loss, optionally backpropagating through its history."""
 
     def __init__(self):
         super().__init__(
-            input_params=("clip_latents", "head_latent", "grid", "captions", "audio_ref", "speech_cond", "reference_segments", "context_latents"),
+            input_params=("clip_latents", "head_latent", "grid", "captions", "audio_ref", "speech_cond", "reference_segments",
+                          "context_latents", "enable_grad_on_past_chunks", "use_gradient_checkpointing", "use_gradient_checkpointing_offload"),
             output_params=("input_latents", "conditions", "video_rope", "history_rope"),
             onload_model_names=("dit",),
         )
@@ -603,7 +608,8 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
         start = 1 + BODY_FRAMES * (chunk_id - 1)
         return clip_latents[:, :, start:start + BODY_FRAMES]
 
-    def process(self, pipe, clip_latents, head_latent, grid, captions, audio_ref, speech_cond, reference_segments, context_latents=None):
+    def process(self, pipe, clip_latents, head_latent, grid, captions, audio_ref, speech_cond, reference_segments, context_latents=None,
+                enable_grad_on_past_chunks=False, use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
         if not pipe.scheduler.training:
             return {}
         pipe.load_models_to_device(self.onload_model_names)
@@ -617,6 +623,7 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
         timesteps = pipe.scheduler.timesteps
         with torch.no_grad():
             dit.precompute(pipe.scheduler.sigmas.flip(0), pipe.device, pipe.torch_dtype)
+        with torch.set_grad_enabled(bool(enable_grad_on_past_chunks)):
             for j in range(k):
                 latents = head_latent if j == 0 else self.body_slice(clip_latents, j)
                 timestep = timesteps[-1]
@@ -625,10 +632,23 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
                     timestep = timesteps[-2]
                     noise = torch.randn_like(latents)
                     latents = pipe.scheduler.add_noise(latents, noise, timestep)
-                conditions = prepare_conditions(pipe, j, grid, captions, audio_ref, speech_cond, reference_segments, context_latents)
-                pipe.model_fn(dit, latents, timestep, write=True, **conditions)
+                conditions = prepare_conditions(
+                    pipe, j, grid, captions, audio_ref, speech_cond, reference_segments, context_latents,
+                    use_gradient_checkpointing=use_gradient_checkpointing,
+                    use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
+                )
+                pipe.model_fn(
+                    dit, latents, timestep, write=True,
+                    use_gradient_checkpointing=use_gradient_checkpointing,
+                    use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
+                    **conditions,
+                )
         target = self.body_slice(clip_latents, k).contiguous()
-        conditions = prepare_conditions(pipe, k, grid, captions, audio_ref, speech_cond, reference_segments, context_latents)
+        conditions = prepare_conditions(
+            pipe, k, grid, captions, audio_ref, speech_cond, reference_segments, context_latents,
+            use_gradient_checkpointing=use_gradient_checkpointing,
+            use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
+        )
         return {"input_latents": target, **conditions}
 
 

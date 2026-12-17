@@ -310,6 +310,7 @@ Use [`train.py`](https://github.com/modelscope/DiffSynth-Studio/blob/main/exampl
     * Gradient Configuration
         * `--use_gradient_checkpointing` — Whether to enable gradient checkpointing.
         * `--use_gradient_checkpointing_offload` — Offload gradient checkpoints to CPU memory.
+        * `--enable_grad_on_past_chunks` — Enabled by default. Gradients from the target loss flow through the KV cache to all preceding chunks. GPU memory usage increases with history length. Use `--no-enable_grad_on_past_chunks` to limit backpropagation to the target chunk. For two-stage training, you can change this setting during `sft:train` and reuse the existing cache.
         * `--gradient_accumulation_steps` — Number of gradient accumulation steps.
     * Resolution Configuration
         * `--height` — Video frame height. Omit both `--height` and `--width` for dynamic resolution.

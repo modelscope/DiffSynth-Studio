@@ -483,7 +483,8 @@ class ViduS3AvatarDiT(nn.Module):
         self._adaln_precomputed = True
 
     def prepare_conditions(self, caption, audio, reference, audio_rope, history_rope,
-                           ref_rope, reference_ids, context=None, video_rope=None):
+                           ref_rope, reference_ids, context=None, video_rope=None, *,
+                           use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
         caption, audio = self.c_embed(caption), self.a_embed(audio)
         reference = self.patch_embed(reference) if reference is not None else None
         if context is not None:
@@ -493,13 +494,18 @@ class ViduS3AvatarDiT(nn.Module):
         conditions, raw_audio = [], []
         for i, block in enumerate(self.vidu_blocks):
             layer = unpack_kv([part[i] for part in self.history], self.kv_compressor)
-            caption, audio, caption_kv, audio_kv, raw_kv = block.prepare_conditions(
+            caption, audio, caption_kv, audio_kv, raw_kv = gradient_checkpoint_forward(
+                block.prepare_conditions, use_gradient_checkpointing, use_gradient_checkpointing_offload,
                 caption, audio, [KV(t[2], t[3]) for t in layer], audio_rope, history_rope)
             ref_kv, context_kv = None, None
             if reference is not None:
-                reference, ref_kv = block.prepare_reference(reference, ref_rope, reference_ids)
+                reference, ref_kv = gradient_checkpoint_forward(
+                    block.prepare_reference, use_gradient_checkpointing, use_gradient_checkpointing_offload,
+                    reference, ref_rope, reference_ids)
             if context is not None:
-                context, context_kv = block.prepare_reference(context, video_rope, context_ids, context_segment)
+                context, context_kv = gradient_checkpoint_forward(
+                    block.prepare_reference, use_gradient_checkpointing, use_gradient_checkpointing_offload,
+                    context, video_rope, context_ids, context_segment)
             conditions.append(Conditions(ref_kv, audio_kv, caption_kv, context_kv))
             raw_audio.append(raw_kv)
         self.raw_audio = raw_audio

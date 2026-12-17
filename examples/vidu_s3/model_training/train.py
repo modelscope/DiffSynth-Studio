@@ -20,6 +20,7 @@ class ViduS3AvatarTrainingModule(DiffusionTrainingModule):
         preset_lora_path=None, preset_lora_model=None,
         use_gradient_checkpointing=True,
         use_gradient_checkpointing_offload=False,
+        enable_grad_on_past_chunks=True,
         extra_inputs=None,
         fp8_models=None,
         offload_models=None,
@@ -39,7 +40,7 @@ class ViduS3AvatarTrainingModule(DiffusionTrainingModule):
         self.pipe = self.split_pipeline_units(
             task, self.pipe, trainable_models, lora_base_model,
             remove_unnecessary_params=True,
-            force_remove_params_shared=("audio",),
+            force_remove_params_shared=("audio", "enable_grad_on_past_chunks"),
         )
         self.resume_from_checkpoint(resume_from_checkpoint, remove_prefix_in_ckpt)
 
@@ -54,6 +55,7 @@ class ViduS3AvatarTrainingModule(DiffusionTrainingModule):
         # Store other configs
         self.use_gradient_checkpointing = use_gradient_checkpointing
         self.use_gradient_checkpointing_offload = use_gradient_checkpointing_offload
+        self.enable_grad_on_past_chunks = enable_grad_on_past_chunks
         self.extra_inputs = extra_inputs.split(",") if extra_inputs is not None else []
         self.task = task
         self.task_to_loss = {
@@ -94,6 +96,7 @@ class ViduS3AvatarTrainingModule(DiffusionTrainingModule):
         if inputs is None:
             inputs = self.get_pipeline_inputs(data)
         inputs = self.transfer_data_to_device(inputs, self.pipe.device, self.pipe.torch_dtype)
+        inputs[0]["enable_grad_on_past_chunks"] = self.enable_grad_on_past_chunks
         for unit in self.pipe.units:
             inputs = self.pipe.unit_runner(unit, self.pipe, *inputs)
         loss = self.task_to_loss[self.task](self.pipe, *inputs)
@@ -105,6 +108,7 @@ def vidu_s3_avatar_parser():
     parser = add_general_config(parser)
     parser = add_video_size_config(parser)
     parser.add_argument("--tokenizer_path", type=str, default=None, help="Path to the T5Gemma tokenizer.")
+    parser.add_argument("--enable_grad_on_past_chunks", default=True, action=argparse.BooleanOptionalAction, help="Backpropagate the target chunk loss through all preceding chunks.")
     parser.add_argument("--initialize_model_on_cpu", default=False, action="store_true", help="Whether to initialize models on CPU.")
     return parser
 
@@ -162,6 +166,7 @@ if __name__ == "__main__":
         preset_lora_model=args.preset_lora_model,
         use_gradient_checkpointing=args.use_gradient_checkpointing,
         use_gradient_checkpointing_offload=args.use_gradient_checkpointing_offload,
+        enable_grad_on_past_chunks=args.enable_grad_on_past_chunks,
         extra_inputs=args.extra_inputs,
         fp8_models=args.fp8_models,
         offload_models=args.offload_models,

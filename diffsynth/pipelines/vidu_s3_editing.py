@@ -292,12 +292,14 @@ class ViduS3EditingUnit_NoiseInitializer(PipelineUnit):
 class ViduS3EditingUnit_TrainingChunk(PipelineUnit):
     def __init__(self):
         super().__init__(
-            input_params=("clip_latents", "source_latent", "reference_latents", "captions"),
+            input_params=("clip_latents", "source_latent", "reference_latents", "captions", "enable_grad_on_past_chunks",
+                          "use_gradient_checkpointing", "use_gradient_checkpointing_offload"),
             output_params=("input_latents", "source_frame"),
             onload_model_names=("dit",),
         )
 
-    def process(self, pipe, clip_latents, source_latent, reference_latents, captions):
+    def process(self, pipe, clip_latents, source_latent, reference_latents, captions, enable_grad_on_past_chunks=False,
+                use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
         if not pipe.scheduler.training:
             return {}
         pipe.load_models_to_device(self.onload_model_names)
@@ -308,13 +310,17 @@ class ViduS3EditingUnit_TrainingChunk(PipelineUnit):
         with torch.no_grad():
             dit.precompute(pipe.scheduler.sigmas.flip(0), source_latent.device, pipe.torch_dtype)
         ViduS3EditingUnit_Conditioner.prepare_conditions(pipe, reference_latents, captions, source_latent.device)
-        with torch.no_grad():
+        with torch.set_grad_enabled(bool(enable_grad_on_past_chunks)):
             # Editing writes every chunk, including the sink, on the last denoising step.
             timestep = pipe.scheduler.timesteps[-2]
             for j in range(k):
                 latents = clip_latents[:, :, j:j + 1]
                 latents = pipe.scheduler.add_noise(latents, torch.randn_like(latents), timestep)
-                pipe.model_fn(dit, latents, timestep, write=True, source_frame=source_latent[:, :, j:j + 1])
+                pipe.model_fn(
+                    dit, latents, timestep, write=True, source_frame=source_latent[:, :, j:j + 1],
+                    use_gradient_checkpointing=use_gradient_checkpointing,
+                    use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
+                )
         return {"input_latents": clip_latents[:, :, k:k + 1].contiguous(), "source_frame": source_latent[:, :, k:k + 1]}
 
 
