@@ -158,10 +158,10 @@ images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
 * `time_ranges`: `[start, end]` 秒数对列表，与 `prompts` 一一对应；段不可重叠（间隙沿用前一段），末段自动延展到 `duration`。可用 `load_timeline` 辅助函数（见快速开始）把默认时间线 JSON（`[{"time_range": [start, end], "prompt": ...}]`）转成这两个列表。
 * `first_frame`: 首帧人像（PIL Image）；输出视频首帧锚定到该图。
 * `audio` 接受形状为 `[C, T]` 或 `[1, C, T]` 的波形张量。静音驱动可传入全零张量。
-* `audio_sample_rate` 指定输入波形的采样率，默认为 48000 Hz。用 `waveform, sample_rate = read_audio(path)` 读取音频后，分别传入 `audio=waveform` 和 `audio_sample_rate=sample_rate`。音频 Unit 会按需重采样至 48 kHz。
+* `audio_sample_rate` 指定输入音频的采样率，默认为 48000 Hz。系统会根据该值自动重采样。
 * `references`: 可选，按时间段分组的参考图；`references[i]` 是第 i 段活跃的参考图列表（每段 ≤3 张，`[]` 表示该段不使用参考图）。
 * `reference_time_ranges`: 与 `references` 一一对应的 `[start, end]` 秒区间，按 0.5 秒 chunk 粒度生效（`start <= t < end`）；未被任何区间覆盖的时间不使用参考图，末段不自动延展。只有一组参考图时可省略（默认 `[0, duration]`）。
-* `duration` 指首帧之后的生成时长，至少为 1 秒，以 0.5 秒为步长。可用值包括 `1`、`1.5`、`2` 等。传入 `0.5` 或 `1.2` 会触发 `ValueError`。
+* `duration`: 生成时长（秒），0.5 秒步进，≥1 秒。
 * `height` / `width`: 分辨率（像素，默认 `512×512`），取整到 16 的倍数；**输出视频分辨率恒为其 2×**（默认输出 `1024×1024`）。参考图按 `height*width` 面积保各自宽高比缩放。
 * `seed`: 随机种子，默认 42。
 * `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。

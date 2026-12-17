@@ -158,10 +158,10 @@ Parameters:
 * `time_ranges`: list of `[start, end]` second pairs, aligned with `prompts`; segments must not overlap (gaps reuse the previous segment), and the last segment is extended to `duration`. A `load_timeline` helper (see Quick Start) converts the default timeline JSON (`[{"time_range": [start, end], "prompt": ...}]`) into these two lists.
 * `first_frame`: first-frame portrait (PIL Image); the output video's first frame is anchored to it.
 * `audio` accepts a `[C, T]` or `[1, C, T]` waveform tensor. For silent driving, pass a zero tensor.
-* `audio_sample_rate` specifies the input waveform's sample rate in Hz and defaults to 48000. After reading the audio with `waveform, sample_rate = read_audio(path)`, pass `audio=waveform` and `audio_sample_rate=sample_rate`. The audio unit resamples to 48 kHz as needed.
+* `audio_sample_rate` specifies the input audio sample rate and defaults to 48000 Hz. Audio is automatically resampled based on this value.
 * `references`: optional reference images grouped by time segment; `references[i]` is the active set for segment i (up to 3 images per segment, `[]` means no reference image in that segment).
 * `reference_time_ranges`: `[start, end]` second pairs aligned with `references`, applied at 0.5s chunk granularity (`start <= t < end`). Time not covered by any range uses no reference image, and the last segment is not extended. May be omitted for a single set (defaults to `[0, duration]`).
-* `duration` sets the number of seconds to generate after the first frame. It must be at least 1 second and increase in 0.5-second steps. Valid values include `1`, `1.5`, and `2`. Values such as `0.5` and `1.2` raise a `ValueError`.
+* `duration`: clip length in seconds, 0.5s steps, ≥1s.
 * `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; **the output video is always 2× these values** (default output `1024×1024`). Reference images are fitted to the `height*width` area keeping their own aspect ratio.
 * `seed`: random seed, default 42.
 * `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
