@@ -188,7 +188,7 @@ class TrajectoryImitationLoss(torch.nn.Module):
         return loss
     
     def compute_regularization(self, pipe: BasePipeline, trajectory_teacher, inputs_shared, inputs_posi, inputs_nega, num_inference_steps, cfg_scale):
-        inputs_shared["latents"] = trajectory_teacher[0]
+        inputs_shared["latents"] = trajectory_teacher[0].clone()
         pipe.scheduler.set_timesteps(num_inference_steps)
         models = {name: getattr(pipe, name) for name in pipe.in_iteration_models}
         for progress_id, timestep in enumerate(pipe.scheduler.timesteps):
@@ -198,7 +198,7 @@ class TrajectoryImitationLoss(torch.nn.Module):
                 inputs_shared, inputs_posi, inputs_nega,
                 **models, timestep=timestep, progress_id=progress_id
             )
-            inputs_shared["latents"] = pipe.step(pipe.scheduler, progress_id=progress_id, noise_pred=noise_pred.detach(), **inputs_shared)
+            inputs_shared["latents"] = pipe.step(pipe.scheduler, progress_id=progress_id, noise_pred=noise_pred, **inputs_shared)
 
         image_pred = pipe.vae_decoder(inputs_shared["latents"])
         image_real = pipe.vae_decoder(trajectory_teacher[-1])
