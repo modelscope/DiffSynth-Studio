@@ -87,6 +87,21 @@ It includes the following logic:
 * `main_data_operator`: Main loading operator, needs to assemble the data processing pipeline through data processing operators
 * `special_operator_map`: Special operator mapping, operator mappings built for fields that require special processing
 
+### Downloading Datasets from Remote Sources
+
+`UnifiedDataset.download_if_necessary(base_path, metadata_path, dataset_id=None)` can download a dataset from ModelScope or HuggingFace and return its local paths:
+
+```python
+base_path, metadata_path = UnifiedDataset.download_if_necessary(
+    base_path=None,
+    metadata_path="z_image/Z-Image/metadata.csv",
+    dataset_id="DiffSynth-Studio/diffsynth_example_dataset",
+)
+dataset = UnifiedDataset(base_path=base_path, metadata_path=metadata_path, ...)
+```
+
+When `dataset_id` is not `None`, `base_path` must be `None`, and `metadata_path` is a relative path inside the dataset. After downloading, the function returns the dataset root directory and the metadata file path. When `dataset_id` is `None`, the given `base_path` and `metadata_path` are returned unchanged.
+
 ### Metadata
 
 The dataset's `metadata_path` points to a metadata file, supporting `csv`, `json`, `jsonl` formats. The following provides examples:

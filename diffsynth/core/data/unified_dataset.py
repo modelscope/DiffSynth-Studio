@@ -1,5 +1,6 @@
 from .operators import *
 import torch, json, os
+from modelscope import dataset_snapshot_download
 
 
 class UnifiedDataset(torch.utils.data.Dataset):
@@ -24,6 +25,16 @@ class UnifiedDataset(torch.utils.data.Dataset):
         self.cached_data = []
         self.load_from_cache = metadata_path is None
         self.load_metadata(metadata_path)
+
+    @staticmethod
+    def download_if_necessary(base_path, metadata_path, dataset_id=None):
+        if dataset_id is not None:
+            if base_path is not None:
+                raise ValueError(f"`dataset_id` and `dataset_base_path` cannot be enabled at the same time.")
+            dataset_path = dataset_snapshot_download(dataset_id)
+            metadata_path = os.path.join(dataset_path, metadata_path)
+            base_path = os.path.dirname(metadata_path)
+        return base_path, metadata_path
     
     @staticmethod
     def default_image_operator(
