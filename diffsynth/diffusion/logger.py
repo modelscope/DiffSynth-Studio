@@ -90,6 +90,19 @@ class ModelLogger:
         self.loggers = []
         self.loggers_initialized = False
 
+    @property
+    def has_configured_loggers(self):
+        return (
+            self.enable_tensorboard_log
+            or self.enable_swanlab_log
+            or self.enable_wandb_log
+            or self.enable_csv_log
+        )
+
+    @property
+    def has_loggers(self):
+        return self.has_configured_loggers or bool(self.loggers)
+
     def init_loggers(self):
         if self.enable_tensorboard_log:
             self.loggers.append(TensorBoardLogger(os.path.join(self.output_path, "tensorboard_log")))
@@ -106,10 +119,11 @@ class ModelLogger:
         if accelerator.is_main_process:
             if not self.loggers_initialized:
                 self.init_loggers()
-            loss = kwargs.get("loss")
-            if loss is not None:
-                for logger in self.loggers:
-                    logger.log("loss", loss, self.num_steps)
+            for key in ("loss", "grad_norm", "lr"):
+                value = kwargs.get(key)
+                if value is not None:
+                    for logger in self.loggers:
+                        logger.log(key, value, self.num_steps)
         if save_steps is not None and self.num_steps % save_steps == 0:
             self.save_model(accelerator, model, f"step-{self.num_steps}.safetensors")
 
