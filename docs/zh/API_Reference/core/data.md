@@ -87,6 +87,21 @@ RouteByType(operator_map=[
 * `main_data_operator`: 主加载算子，需通过数据处理算子组装好数据处理流水线
 * `special_operator_map`: 特殊算子映射，对需要特殊处理的字段构建的算子映射
 
+### 从远端下载数据集
+
+`UnifiedDataset.download_if_necessary(base_path, metadata_path, dataset_id=None)` 可以从 ModelScope 或 HuggingFace 下载数据集并返回本地路径：
+
+```python
+base_path, metadata_path = UnifiedDataset.download_if_necessary(
+    base_path=None,
+    metadata_path="z_image/Z-Image/metadata.csv",
+    dataset_id="DiffSynth-Studio/diffsynth_example_dataset",
+)
+dataset = UnifiedDataset(base_path=base_path, metadata_path=metadata_path, ...)
+```
+
+当 `dataset_id` 不为 `None` 时，`base_path` 必须为 `None`，`metadata_path` 表示数据集内的相对路径，函数下载后会返回数据集根目录和元数据文件路径。当 `dataset_id` 为 `None` 时，直接返回传入的 `base_path` 和 `metadata_path`。
+
 ### 元数据
 
 数据集的 `metadata_path` 指向元数据文件，支持 `csv`、`json`、`jsonl` 格式，以下提供了样例
