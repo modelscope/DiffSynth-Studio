@@ -10,12 +10,13 @@ from ..diffusion.flow_match import FlowMatchScheduler
 from ..core.loader.config import ModelConfig
 from ..core.device.npu_compatible_device import get_device_type
 from ..models.vidu_s3_dit import ViduS3EditingDiT
+from ..models.vidu_s3_moe_dit import ViduS3EditingMoEDiT
 from ..models.vidu_s3_kvcache import build_kv_compressor
 from ..models.vidu_s3_refiner import ViduS3Refiner
 from ..models.vidu_s3_text_encoder import ViduS3TextEncoder
 from ..models.vidu_s3_light_vae import ViduS3LightVAE
 from ..models.wan_video_vae import WanVideoVAE38
-from .vidu_s3 import ViduS3AvatarUnit_InputImageEmbedder, ViduS3AvatarUnit_PromptEmbedder
+from .vidu_s3 import ViduS3AvatarUnit_InputImageEmbedder, ViduS3AvatarUnit_InputVideoEmbedder, ViduS3AvatarUnit_PromptEmbedder
 
 
 class ViduS3EditingPipeline(BasePipeline):
@@ -36,14 +37,16 @@ class ViduS3EditingPipeline(BasePipeline):
             ViduS3EditingUnit_ShapeChecker(),
             ViduS3EditingUnit_PromptEmbedder(),
             ViduS3EditingUnit_NoiseInitializer(),
-            ViduS3EditingUnit_InputVideoEmbedder(),
+            ViduS3EditingUnit_SourceVideoEmbedder(),
             ViduS3EditingUnit_ReferenceEmbedder(),
+            ViduS3AvatarUnit_InputVideoEmbedder(),
+            ViduS3EditingUnit_TrainingChunk(),
         ]
         self.backbone_units = [ViduS3EditingUnit_Conditioner()]
         self.refiner_units = [ViduS3EditingUnit_RefinerConditioner()]
         self.refine_units = [
             ViduS3EditingUnit_ShapeChecker(),
-            ViduS3EditingUnit_InputVideoEmbedder(),
+            ViduS3EditingUnit_SourceVideoEmbedder(),
             ViduS3EditingUnit_NoiseInitializer(),
         ]
         self.model_fn = model_fn_vidu_s3_editing
@@ -88,6 +91,7 @@ class ViduS3EditingPipeline(BasePipeline):
         progress_bar_cmd: Callable = tqdm,
         kv_compress_config: list | dict | None = None,
     ):
+        self.scheduler.set_timesteps(special_case="editing")
         inputs_shared = {
             "prompt": prompt, "video": video, "reference_images": reference_images,
             "height": height, "width": width,
@@ -107,6 +111,7 @@ class ViduS3EditingPipeline(BasePipeline):
 
         height/width are the input (LR) resolution; the output is 2x.
         """
+        self.scheduler.set_timesteps(special_case="editing")
         inputs = {"video": video, "height": height, "width": width, "seed": seed,
                   "rand_device": rand_device, "tiled": True, "cfg_scale": 1.0}
         for unit in self.refine_units:
@@ -119,10 +124,9 @@ class ViduS3EditingPipeline(BasePipeline):
     def denoise_backbone(self, inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd):
         self.dit.reset()
         self.dit.kv_compressor = build_kv_compressor(inputs_shared["kv_compress_config"])
-        self.scheduler.set_timesteps(special_case="editing")
         self.load_models_to_device(self.in_iteration_models)
-        steps = self.scheduler.sigmas.flip(0)
-        self.dit.precompute(steps, inputs_shared["noise"].device, self.torch_dtype)
+        timesteps = self.scheduler.timesteps
+        self.dit.precompute(self.scheduler.sigmas.flip(0), inputs_shared["noise"].device, self.torch_dtype)
         inputs_shared["chunk_id"] = 0
         latents = []
         for chunk_id in progress_bar_cmd(range(inputs_shared["source_latent"].shape[2]), desc="Editing backbone"):
@@ -130,10 +134,9 @@ class ViduS3EditingPipeline(BasePipeline):
             for unit in self.backbone_units:
                 inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
             video = inputs_shared["chunk_video"]
-            for progress_id in range(len(steps) - 1):
-                step_id = len(steps) - 1 - progress_id
-                write = step_id == 1
-                velocity = self.model_fn(self.dit, video.to(self.torch_dtype), step_id, write, **inputs_shared)
+            for progress_id, timestep in enumerate(timesteps[:-1]):
+                write = progress_id == len(timesteps) - 2
+                velocity = self.model_fn(self.dit, video.to(self.torch_dtype), timestep, write=write, **inputs_shared)
                 video = self.step(self.scheduler, video, progress_id, velocity)
             latents.append(video.contiguous())
         self.dit.reset()
@@ -171,14 +174,18 @@ class ViduS3EditingUnit_Conditioner(PipelineUnit):
 
         # Static conditions
         if pipe.dit.conditions is None:
-            pipe.dit.prefill(tuple(ref.to(pipe.torch_dtype) for ref in reference_latents),
-                             captions[0]["hidden"], noise.device, pipe.torch_dtype)
+            self.prepare_conditions(pipe, reference_latents, captions, noise.device)
 
         # Video and source
         video = noise[chunk_id * height * width: (chunk_id + 1) * height * width].to(noise.device) \
             .reshape(1, 1, height, width, 48).permute(0, 4, 1, 2, 3)
         source_frame = source_latent[:, :, chunk_id].unsqueeze(2).to(noise.device, pipe.torch_dtype)
         return {"chunk_video": video, "source_frame": source_frame}
+
+    @staticmethod
+    def prepare_conditions(pipe, reference_latents, captions, device):
+        references = tuple(ref.to(pipe.torch_dtype) for ref in reference_latents)
+        pipe.dit.prefill(references, captions[0]["hidden"], device, pipe.torch_dtype)
 
 
 class ViduS3EditingUnit_RefinerConditioner(PipelineUnit):
@@ -227,7 +234,7 @@ class ViduS3EditingUnit_PromptEmbedder(PipelineUnit):
         return {"captions": [{"hidden": ViduS3AvatarUnit_PromptEmbedder.encode_prompt(pipe, prompt)}]}
 
 
-class ViduS3EditingUnit_InputVideoEmbedder(PipelineUnit):
+class ViduS3EditingUnit_SourceVideoEmbedder(PipelineUnit):
     def __init__(self):
         super().__init__(input_params=("video", "height", "width", "num_frames", "tiled"),
                          output_params=("source_latent",), onload_model_names=("vae",))
@@ -271,6 +278,8 @@ class ViduS3EditingUnit_NoiseInitializer(PipelineUnit):
                          output_params=("noise", "refiner_noise"))
 
     def process(self, pipe, seed, rand_device, grid, num_frames):
+        if pipe.scheduler.training:
+            return {}
         height, width = grid
         latent_frames = 1 + (num_frames - 1) // 4
         shape = (latent_frames * height * width, 48)
@@ -280,8 +289,51 @@ class ViduS3EditingUnit_NoiseInitializer(PipelineUnit):
         return {"noise": noise, "refiner_noise": refiner_noise}
 
 
-def model_fn_vidu_s3_editing(dit, latents, step, write, source_frame=None, **kwargs):
-    return dit(latents, source_frame, step, commit=write)
+class ViduS3EditingUnit_TrainingChunk(PipelineUnit):
+    def __init__(self):
+        super().__init__(
+            input_params=("clip_latents", "source_latent", "reference_latents", "captions"),
+            output_params=("input_latents", "source_frame"),
+            onload_model_names=("dit",),
+        )
+
+    def process(self, pipe, clip_latents, source_latent, reference_latents, captions):
+        if not pipe.scheduler.training:
+            return {}
+        pipe.load_models_to_device(self.onload_model_names)
+        dit = pipe.dit
+        k = torch.randint(0, min(clip_latents.shape[2], source_latent.shape[2]), (1,)).item()
+        dit.reset()
+        dit.kv_compressor = None
+        with torch.no_grad():
+            dit.precompute(pipe.scheduler.sigmas.flip(0), source_latent.device, pipe.torch_dtype)
+        ViduS3EditingUnit_Conditioner.prepare_conditions(pipe, reference_latents, captions, source_latent.device)
+        with torch.no_grad():
+            # Editing writes every chunk, including the sink, on the last denoising step.
+            timestep = pipe.scheduler.timesteps[-2]
+            for j in range(k):
+                latents = clip_latents[:, :, j:j + 1]
+                latents = pipe.scheduler.add_noise(latents, torch.randn_like(latents), timestep)
+                pipe.model_fn(dit, latents, timestep, write=True, source_frame=source_latent[:, :, j:j + 1])
+        return {"input_latents": clip_latents[:, :, k:k + 1].contiguous(), "source_frame": source_latent[:, :, k:k + 1]}
+
+
+def model_fn_vidu_s3_editing(
+    dit,
+    latents,
+    timestep,
+    write=False,
+    source_frame=None,
+    use_gradient_checkpointing=False,
+    use_gradient_checkpointing_offload=False,
+    **kwargs,
+):
+    step = (dit.adaln_timesteps - timestep).abs().argmin(keepdim=True)
+    if isinstance(dit, ViduS3EditingMoEDiT):
+        return dit(latents, source_frame, step, commit=write)
+    return dit(latents, source_frame, step, commit=write,
+               use_gradient_checkpointing=use_gradient_checkpointing,
+               use_gradient_checkpointing_offload=use_gradient_checkpointing_offload)
 
 
 def model_fn_vidu_s3_editing_refiner(refiner, window_in, reference, start, first, refiner_noise, **kwargs):

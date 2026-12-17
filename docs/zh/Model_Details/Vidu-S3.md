@@ -110,9 +110,13 @@ write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Reference-Ent
 
 |模型 ID|推理|低显存推理|全量训练|全量训练后验证|LoRA 训练|LoRA 训练后验证|
 |-|-|-|-|-|-|-|
-|[GensPI/Vidu-S3: Avatar-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Avatar-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/full/Vidu-S3-Mini-Avatar.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_full/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Avatar.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Avatar.py)|
+|[DiffSynth-Studio/Vidu-S3-EntroPack: Avatar-Mini Pruned](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar-Pruned.py)|-|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Avatar-Pruned.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Avatar-Pruned.py)|
+|[DiffSynth-Studio/Vidu-S3-EntroPack: Avatar-Mini EntroPack](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar-EntroPack.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar-EntroPack.py)|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Avatar-EntroPack.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Avatar-EntroPack.py)|
 |[GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-Avatar.py)|-|-|-|-|
-|[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Editing.py)|-|-|-|-|
+|[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/full/Vidu-S3-Mini-Editing.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_full/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Editing.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Editing.py)|
+|[DiffSynth-Studio/Vidu-S3-EntroPack: Editing-Mini Pruned](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing-Pruned.py)|-|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Editing-Pruned.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Editing-Pruned.py)|
+|[DiffSynth-Studio/Vidu-S3-EntroPack: Editing-Mini EntroPack](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing-EntroPack.py)|-|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Editing-EntroPack.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Editing-EntroPack.py)|
 |[GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-Editing.py)|-|-|-|-|
 |[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-Avatar.py)|-|-|-|-|
 |[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-W4A8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-Avatar.py)|-|-|-|-|
@@ -153,11 +157,12 @@ images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
 * `prompts`: 提示词字符串列表，每个时间段一条（结构化 caption）。
 * `time_ranges`: `[start, end]` 秒数对列表，与 `prompts` 一一对应；段不可重叠（间隙沿用前一段），末段自动延展到 `duration`。可用 `load_timeline` 辅助函数（见快速开始）把默认时间线 JSON（`[{"time_range": [start, end], "prompt": ...}]`）转成这两个列表。
 * `first_frame`: 首帧人像（PIL Image）；输出视频首帧锚定到该图。
-* `audio`: 驱动音频，`[1, C, T]` 张量，48kHz（脚本自动重采样）。无法提供音频时，传入同 shape 的全零张量即可（静音驱动），`T` 取 `duration * 48000`。
+* `audio` 接受形状为 `[C, T]` 或 `[1, C, T]` 的波形张量。静音驱动可传入全零张量。
+* `audio_sample_rate` 指定输入音频的采样率，默认为 48000 Hz。系统会根据该值自动重采样。
 * `references`: 可选，按时间段分组的参考图；`references[i]` 是第 i 段活跃的参考图列表（每段 ≤3 张，`[]` 表示该段不使用参考图）。
 * `reference_time_ranges`: 与 `references` 一一对应的 `[start, end]` 秒区间，按 0.5 秒 chunk 粒度生效（`start <= t < end`）；未被任何区间覆盖的时间不使用参考图，末段不自动延展。只有一组参考图时可省略（默认 `[0, duration]`）。
 * `duration`: 生成时长（秒），0.5 秒步进，≥1 秒。
-* `height` / `width`: 输出分辨率（像素，默认 `512×512`），取整到 16 的倍数。两者乘积即目标面积；参考图按同一面积保各自宽高比缩放。推荐面积档位：`512×512`（≈512²）、`720p`（≈960²）、`1080p`（≈1440²）——按宽高比选取 `height`/`width` 使 `height*width` ≈ 档位面积。
+* `height` / `width`: 分辨率（像素，默认 `512×512`），取整到 16 的倍数；**输出视频分辨率恒为其 2×**（默认输出 `1024×1024`）。参考图按 `height*width` 面积保各自宽高比缩放。
 * `seed`: 随机种子，默认 42。
 * `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。
 
@@ -228,7 +233,7 @@ write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu
 * `prompt`: 单段静态提示词。
 * `video`: 源视频，PIL 图像列表。帧数向下截断到 `4k+1` 以匹配因果分块结构；输出时长与输入一致。`VideoData` 可将视频文件读成可按索引取帧的 PIL 序列。
 * `reference_images`: 0–2 张参考图，顺序对应提示词中的 `<Image1>/<Image2>`。不给参考图时为纯文本引导编辑。
-* `height` / `width`: 输出分辨率（像素，默认 `512×512`），取整到 16 的倍数。参考图按 `height*width` 面积保各自宽高比缩放。推荐面积档位：`512²`、`960²`（720p）、`1440²`（1080p）。
+* `height` / `width`: 分辨率（像素，默认 `512×512`），取整到 16 的倍数；**输出视频分辨率恒为其 2×**（默认输出 `1024×1024`）。参考图按 `height*width` 面积保各自宽高比缩放。
 * `seed`: 随机种子，默认 42。
 * `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。
 
@@ -249,9 +254,9 @@ images = pipe.refine_video(video, height=688, width=384, audio=audio, seed=42)
 输入参数：
 
 * `video`: PIL 图像列表。帧数向下截断：Editing 为 `4k+1`，Avatar 为 `12k+1`（head 1 latent 帧 + 每 body chunk 3 latent 帧）。
-* `height` / `width`: **输入（LR）分辨率**，取整到 16 的倍数；**输出恒为其 2×**。对源视频做原生分辨率超分时直接传源分辨率（取 16 倍数）。
+* `height` / `width`: 输入视频分辨率（像素），取整到 16 的倍数；**输出恒为其 2×**。对源视频做原生分辨率超分时直接传源分辨率（取 16 倍数）。
 * `first_frame`（仅 Avatar）: 首精修窗的干净 HR 锚帧；**默认 `None` 表示不设锚，整段视频（含首帧）全部精修上采样**；传入时首窗以该帧 2× 编码锚定。
-* `audio`（仅 Avatar）: 驱动音频 `[1, C, T]` @48kHz；`None` 时补零音频（静音精修）。Avatar refiner 用音频精修口型区域，通用视频超分建议改用 Editing pipeline。
+* `audio` 和 `audio_sample_rate`（仅 Avatar）与 Avatar 生成接口一致，默认采样率为 48000 Hz。传入 `audio=None` 时使用静音。Avatar refiner 用音频精修口型区域，通用视频超分建议改用 Editing pipeline。
 * `seed` / `rand_device` / `progress_bar_cmd`: 同 `__call__`。
 
 说明：
@@ -260,17 +265,112 @@ images = pipe.refine_video(video, height=688, width=384, audio=audio, seed=42)
 
 ### 量化与显存说明
 
-* Mini INT8 与 Refiner INT8 通过自定义量化后端 `vidu_w8a8_int8` 加载，采用混合 group size（fc1=128、fc2=64）。
+* 原生 Mini INT8 与 Refiner INT8 通过自定义量化后端 `vidu_w8a8_int8` 加载，采用混合 group size（fc1=128、fc2=64）。
 * Pro（MoE）W4A8 为单卡原生预量化权重，通过 `vidu_w4a8` 方法加载（4bit 符号-幅值打包 + G16 uint8 组 scale + fp32 通道 scale）；Pro bf16 为单卡原生全精度权重，无需 TP 切分。
 * 量化层的 fp32 scale 等原生 dtype 张量由 `DtypeGuardMixin` 与 device-only 搬运路径全程保持，见 [VRAM 管理](../API_Reference/core/vram.md)。
 * 显存不足时使用 cpu/disk offload，disk offload 配置见 `model_inference_low_vram` 脚本；Fast wrapper 提供 pin_memory 与异步权重预取加速。
 
-### 样例数据集
+## 模型训练
+
+原版 BF16 主干支持全量训练和 LoRA 训练，Pruned 和 EntroPack 主干支持 LoRA 训练。原生 INT8 主干、Pro 和 Refiner 暂不支持训练。
+
+Vidu-S3 的 Avatar-Mini 通过 [`train.py`](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/train.py) 训练，Editing-Mini 通过 [`train_editing.py`](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/train_editing.py) 训练。两个脚本共用以下参数。
+
+* 通用训练参数
+    * 数据集基础配置
+        * `--dataset_base_path` — 数据集的根目录。
+        * `--dataset_metadata_path` — 数据集的元数据文件路径。
+        * `--dataset_repeat` — 每个 epoch 中数据集重复的次数。
+        * `--dataset_num_workers` — 每个 DataLoader 的数据加载进程数。
+        * `--data_file_keys` — 需要加载的媒体字段名，以逗号分隔。
+    * 模型加载配置
+        * `--model_paths` — 要加载的模型路径。JSON 格式。
+        * `--model_id_with_origin_paths` — 带原始路径的模型 ID。用逗号分隔。
+        * `--extra_inputs` — 传给 Pipeline 的额外输入字段名，以逗号分隔。
+        * `--fp8_models` — 以 FP8 格式加载的模型，目前仅支持参数不被梯度更新的模型。
+        * `--quant_options` — 动态量化配置，格式为 `<模型字符串>:<method>[/<exclude_modules>]`，多个配置用分号分隔。
+    * 训练基础配置
+        * `--learning_rate` — 学习率。
+        * `--num_epochs` — 训练轮数。
+        * `--trainable_models` — 需要全量训练的模型。Vidu-S3 的全量训练脚本指定 `dit`。
+        * `--find_unused_parameters` — 是否在 DDP 训练中检测未使用的参数。
+        * `--weight_decay` — 权重衰减系数。
+        * `--task` — 训练任务，默认为 `sft`。
+    * 输出配置
+        * `--output_path` — 预处理缓存或训练权重的保存目录。
+        * `--remove_prefix_in_ckpt` — 保存权重时从参数名中移除的前缀。
+        * `--save_steps` — 每隔多少步保存一次权重。留空时每个 epoch 保存一次。
+    * LoRA 配置
+        * `--lora_base_model` — 添加 LoRA 的模型，示例使用 `dit`。
+        * `--lora_target_modules` — 添加 LoRA 的目标层，以逗号分隔。
+        * `--lora_rank` — LoRA 的秩，默认为 32。
+        * `--lora_checkpoint` — LoRA 检查点的路径。
+        * `--preset_lora_path` — 预置 LoRA 检查点路径，用于 LoRA 差分训练。
+        * `--preset_lora_model` — 预置 LoRA 融入的模型，例如 `dit`。
+    * 梯度配置
+        * `--use_gradient_checkpointing` — 是否启用 gradient checkpointing。
+        * `--use_gradient_checkpointing_offload` — 是否将梯度检查点卸载到 CPU 内存。
+        * `--gradient_accumulation_steps` — 梯度累积步数。
+    * 分辨率配置
+        * `--height` — 视频帧高度。与 `--width` 同时留空时使用动态分辨率。
+        * `--width` — 视频帧宽度。
+        * `--max_pixels` — 动态分辨率下每帧的最大像素数，示例设为 `262144`。
+        * `--num_frames` — 从视频开头读取的最大帧数，示例设为 `121`。
+* Vidu-S3 专有参数
+    * `--tokenizer_path` — T5Gemma 分词器路径，默认使用 `google/t5gemma-9b-9b-prefixlm-it`。
+    * `--initialize_model_on_cpu` — 是否在 CPU 上初始化模型。
+
+### 数据集配置
+
+可以通过以下命令下载样例数据集。
 
 ```shell
 modelscope download --dataset DiffSynth-Studio/diffsynth_example_dataset --local_dir ./data/diffsynth_example_dataset
 ```
 
-## 模型训练
+将 `--dataset_base_path` 设为数据集根目录，`--dataset_metadata_path` 指向该目录下的 `metadata.json`。标注文件是一个 JSON 数组，每个对象对应一条样本，媒体路径相对于数据集根目录填写。
 
-Vidu-S3 为纯推理模型，暂不支持训练。
+| 任务 | `--data_file_keys` | `--extra_inputs` |
+| --- | --- | --- |
+| Avatar-Mini | `video,input_audio` | `input_audio` |
+| Editing-Mini | `video,source_video,reference_images` | `reference_images` |
+
+**Avatar-Mini** 的示例标注位于 `data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/metadata.json`。
+
+```json
+[
+  {
+    "video": "video.mp4",
+    "prompts": ["A girl is very happy, she is speaking in english: “I enjoy working with Diffsynth-Studio, it's a perfect framework.”"],
+    "time_ranges": [[0.0, 5.0]],
+    "input_audio": "video.mp4"
+  }
+]
+```
+
+* `video` 和 `input_audio` 填写同一个带音轨的视频路径。保留完整音轨，脚本会自动取视频首帧作为条件，并跳过首帧对应的音频。
+* `prompts` 和 `time_ranges` 一一对应。每个时间区间用 `[开始时间, 结束时间]` 表示，单位为秒。
+* `references`（可选）按时间段对参考图分组，每组最多 3 张。使用时将 `references` 同时加入 `--data_file_keys` 和 `--extra_inputs`。整段视频共用一张图时填写 `"references": [["ref.png"]]`。多组参考图还需填写对应的 `reference_time_ranges`，并将该字段加入 `--extra_inputs`。
+
+> **Avatar 时长要求**
+>
+> 按 24 fps 采样后，帧数向下取到 `12k+1`，含首帧至少需要 **25 帧**。121 帧对应 5 秒。时长 `(帧数 - 1) / 24` 须至少为 1 秒，且为 0.5 秒的整数倍，否则会触发 `ValueError: avatar duration must be >=1s in 0.5s steps`。
+
+**Editing-Mini** 的示例标注位于 `data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Editing/metadata.json`。
+
+```json
+[
+  {
+    "video": "editing_example_target.mp4",
+    "source_video": "editing_example_source_24fps.mp4",
+    "prompt": "Replace the subject with <Image1> and the background with <Image2>. Preserve the original movement.",
+    "reference_images": ["editing_example_subject.webp", "editing_example_background.png"]
+  }
+]
+```
+
+* `source_video` 是编辑前的源视频，`video` 是编辑后的目标视频。两路视频应逐帧对齐，均按 24 fps 采样，帧数向下取到 `4k+1`。
+* `prompt` 是一条编辑指令。
+* `reference_images` 按指令中 `<Image1>`、`<Image2>` 的顺序列出最多两张参考图。填 `[]` 时使用源视频首帧作为参考。
+
+关于如何编写模型训练脚本，请参考[模型训练](../Pipeline_Usage/Model_Training.md)。更多高阶训练算法请参考[训练框架详解](https://github.com/modelscope/DiffSynth-Studio/tree/main/docs/zh/Training/)。
