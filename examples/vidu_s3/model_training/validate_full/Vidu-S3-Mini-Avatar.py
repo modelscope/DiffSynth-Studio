@@ -25,7 +25,7 @@ pipe = ViduS3AvatarPipeline.from_pretrained(
     tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./"),
 )
 state_dict = load_state_dict("models/train/Vidu-S3-Mini-Avatar_full/epoch-1.safetensors")
-pipe.dit.load_state_dict(state_dict)
+pipe.dit.load_state_dict(state_dict, strict=False)
 
 video_path = "data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Mini-Avatar/video.mp4"
 height, width, duration = 384, 672, 5
