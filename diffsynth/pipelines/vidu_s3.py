@@ -580,8 +580,9 @@ class ViduS3AvatarUnit_ContextVideoEmbedder(PipelineUnit):
         if isinstance(pipe.dit, ViduS3AvatarMoEDiT):
             raise ValueError("context_video is only supported by Avatar-Mini.")
         num_frames = 1 + round(duration * pipe.fps)
-        if len(context_video) != num_frames:
-            raise ValueError(f"context_video must contain {num_frames} frames including the first frame.")
+        context_video = context_video[:num_frames]
+        if len(context_video) < num_frames:
+            context_video = context_video + [Image.new("RGB", (width, height), (0, 0, 0))] * (num_frames - len(context_video))
         pipe.load_models_to_device(self.onload_model_names)
         context_latents = ViduS3AvatarUnit_InputVideoEmbedder.encode_video(pipe, context_video, height, width)
         return {"context_latents": context_latents}
