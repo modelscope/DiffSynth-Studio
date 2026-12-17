@@ -133,7 +133,7 @@ image.save("image3.png")
 * `tile_stride`: VAE 分块步长，默认 `64`。
 * `progress_bar_cmd`: 进度条命令，默认 `tqdm`。
 
-模型输出为 RGBA 四通道图像（支持透明背景）。显存不足时，请参考[显存管理](../Pipeline_Usage/VRAM_Management.md)启用 offload 与量化。
+模型输出为 RGBA 四通道图像（支持透明背景）。显存不足时，请参考[显存管理](../Pipeline_Usage/VRAM_management.md)启用 offload 与量化。
 
 ## 模型训练
 
