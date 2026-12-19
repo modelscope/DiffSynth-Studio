@@ -80,6 +80,8 @@ In PyTorch, module-level dtype/device conversions such as `.to()` / `.half()` / 
 Subclasses **must** implement `dtype_guarded_tensor_names` as a property (the base prototype raises `NotImplementedError`), returning the guarded attribute names; dotted paths such as `"res_blocks.0.conv1.weight"` are resolved by attribute traversal. Mix in before the `nn.Module` base:
 
 ```python
+import torch.nn as nn
+
 from diffsynth.core.vram import DtypeGuardMixin
 
 class Router(DtypeGuardMixin, nn.Module):
