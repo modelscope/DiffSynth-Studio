@@ -78,9 +78,10 @@ class ViduS3AvatarPipeline(BasePipeline):
         model_configs: list[ModelConfig] = [],
         tokenizer_config: ModelConfig = None,
         vram_limit: float = None,
+        parallel_config=None,
     ):
         pipe = ViduS3AvatarPipeline(device=device, torch_dtype=torch_dtype)
-        model_pool = pipe.download_and_load_models(model_configs, vram_limit)
+        model_pool = pipe.download_and_load_models(model_configs, vram_limit, parallel_config=parallel_config)
         pipe.text_encoder = model_pool.fetch_model("vidu_s3_text_encoder")
         pipe.dit = model_pool.fetch_model("vidu_s3_dit")
         if pipe.dit is None:
@@ -169,7 +170,7 @@ class ViduS3AvatarPipeline(BasePipeline):
 
     def denoise_backbone(self, inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd):
         self.dit.reset()
-        self.dit.kv_compressor = build_kv_compressor(inputs_shared["kv_compress_config"])
+        self.dit.kv_compressor = build_kv_compressor(inputs_shared["kv_compress_config"], self.parallel_config)
         self.load_models_to_device(self.in_iteration_models)
         timesteps = self.scheduler.timesteps
         self.dit.precompute(self.scheduler.sigmas.flip(0), inputs_shared["noise"].device, self.torch_dtype)

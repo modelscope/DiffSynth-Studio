@@ -10,6 +10,7 @@ from typing import NamedTuple
 import torch
 
 from ..core.context_compress import CompressedTensor, KVCompressor
+from ..core.distributed import parallel_context
 
 
 class PackedGroup(NamedTuple):
@@ -72,7 +73,9 @@ def kv_tokens(entry, index: int = 0):
     return entry[index].shape[0]
 
 
-def build_kv_compressor(config):
+def build_kv_compressor(config, parallel_config=None):
+    if parallel_config is not None and parallel_config.sequence_enabled and parallel_context.get_sequence_group() is not None:
+        return None
     if config is None or isinstance(config, KVCompressor):
         return config
     return KVCompressor(config)

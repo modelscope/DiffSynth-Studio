@@ -6,8 +6,8 @@ Every rank holds the full model weights and receives the same full inputs. A DiT
 spends its time in a stack of identical blocks (`layers.0 ... layers.N`), so that
 stack is the only region that is parallelized: on entry each rank keeps a
 contiguous 1/P slice of the tokens, every block runs on that slice, and on exit
-the slices are all-gathered back into the full sequence. Code before and after
-the stack never sees a sharded tensor.
+the slices are all-gathered back into the full sequence. Outputs marked with
+`None` stay local to each rank.
 
 Token-wise work (projections, norms, modulation, MLP) is correct on a slice as
 is. Self-attention is not, because a query needs every key; that part is solved
@@ -44,7 +44,7 @@ to text), so their attention runs on the local query without exchanging;
 `no_exchange_depth` in the state marks when execution is inside one.
 
 Each declared input is independently padded to a multiple of P. An ordered output
-map associates each returned tensor with the input whose padding is trimmed at
+map associates each gathered tensor with the input whose padding is trimmed at
 stack exit. Dense attention can change when padded tokens participate; varlen
 streams exclude them by keeping the original segment boundaries.
 """
@@ -69,7 +69,7 @@ _ClassT = TypeVar("_ClassT", bound=type)
 
 def sequence_parallel_recipe(
     split_dimensions_for_inputs: dict[str, int],
-    gather_dimensions_for_outputs: dict[str, int] | None = None,
+    gather_dimensions_for_outputs: dict[str, int | None] | None = None,
     no_exchange_modules: tuple[str, ...] = (),
     kv_prefix_inputs: dict[str, int] | None = None,
 ) -> Callable[[_ClassT], _ClassT]:
@@ -94,18 +94,15 @@ def sequence_parallel_recipe(
 
     Outputs
     -------
-    `gather_dimensions_for_outputs` is an ordered mapping of input names to output
-    token dimensions. Insertion order matches return-value order, NOT input order
-    or namedtuple field names. Each key identifies the input whose padding is
-    removed after gathering that output; each value gives the gather dimension,
-    which may differ from the input's split dimension. Every key must appear in the
-    input map and refer to a tensor-bearing argument at stack entry.
+    `gather_dimensions_for_outputs` maps names to gather dimensions or `None`.
+    Insertion order matches return-value order. An integer dimension gathers
+    a tensor and trims the padding of the declared input with the same name.
+    Set the dimension to `None` to keep an output unchanged on each rank,
+    without gathering or trimming. Its key needs no matching input.
 
-    A single tensor requires one entry. A flat tuple/list of tensors, including a
-    namedtuple, requires one entry per returned tensor and preserves its type.
-    Dict returns, nested output containers, and repeated outputs associated with
-    the same input name are not represented by this mapping. Omitting the output
-    map stores an empty map; it does not infer output dimensions.
+    A single tensor requires one entry. A tuple/list, including a namedtuple,
+    requires one entry per top-level item and preserves its type. Only gathered
+    items must be tensors. Omitting the output map does not infer dimensions.
 
     For one stream with a companion RoPE table:
 
@@ -158,8 +155,8 @@ def sequence_parallel_recipe(
     replicated-text joint attention.
     """
     output_dims = dict(gather_dimensions_for_outputs or {})
-    for name in output_dims:
-        if name not in split_dimensions_for_inputs:
+    for name, dim in output_dims.items():
+        if dim is not None and name not in split_dimensions_for_inputs:
             raise ValueError(f"gather output {name!r} is not declared in split_dimensions_for_inputs")
     kv_prefix_dims = dict(kv_prefix_inputs or {})
     for name in kv_prefix_dims:
@@ -189,7 +186,7 @@ class SequenceParallelStack:
     Each declared input has its own length and padding. Each block's pre-hook also
     cuts full companion tensors re-passed by the caller, such as RoPE tables.
     Blocks must run in order, each feeding its local outputs into the corresponding
-    named inputs of the next block. The last block's outputs are gathered in output
+    named inputs of the next block. The last block's selected outputs are gathered in
     declaration order and trimmed with the padding of their associated inputs.
     """
 
@@ -334,8 +331,8 @@ class SequenceParallelStack:
                 local_lengths[name] = (length + paddings[name]) // sp_size
         if not local_lengths:
             raise ValueError(f"{self.block_class.__name__} was called without any of its declared token inputs {tuple(self.token_inputs)}")
-        for name in self.output_dims:
-            if name not in local_lengths and self._fetch(name, args, kwargs) is not None:
+        for name, dim in self.output_dims.items():
+            if dim is not None and name not in local_lengths and self._fetch(name, args, kwargs) is not None:
                 raise ValueError(f"{self.block_class.__name__}: gather output {name!r} has no tensor-bearing input at stack entry")
         kv_prefix_len = sum(self._fetch(name, args, kwargs).shape[dim] for name, dim in self.kv_prefix_inputs.items())
         self._state = SequenceParallelState.set_state(self.backend, local_lengths, paddings, kv_prefix_len)
@@ -356,7 +353,7 @@ class SequenceParallelStack:
         sp_group = parallel_context.get_sequence_group()
         gathered = []
         for item, (name, dim) in zip(outputs, self.output_dims.items()):
-            if name not in self._state.local_lengths:
+            if dim is None or name not in self._state.local_lengths:
                 gathered.append(item)
                 continue
             if not torch.is_tensor(item):
