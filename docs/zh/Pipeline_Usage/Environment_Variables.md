@@ -40,4 +40,4 @@ DIFFSYNTH_MODEL_BASE_PATH="./path_to_my_models" python xxx.py
 
 ## `DIFFSYNTH_DOWNLOAD_SOURCE`
 
-远程模型下载源，可设置为 `modelscope` 或 `huggingface`，控制模型下载的来源，默认值为 `modelscope`。
+模型及通过 `--dataset_id` 指定的训练数据集的下载源，可设置为 `modelscope`（默认值）或 `huggingface`。

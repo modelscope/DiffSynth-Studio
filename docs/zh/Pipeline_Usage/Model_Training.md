@@ -28,7 +28,7 @@ examples/z_image/
 * 数据集基础配置
     * `--dataset_base_path`: 数据集的根目录。
     * `--dataset_metadata_path`: 数据集的元数据文件路径。使用 `--dataset_id` 时，此参数为数据集内的相对路径。
-    * `--dataset_id`: 远端数据集 ID（ModelScope 或 HuggingFace）。设置后将自动下载数据集，不能再与 `--dataset_base_path` 同时使用。
+    * `--dataset_id`: 远端数据集 ID，默认从 ModelScope 下载。如需从 HuggingFace 下载，请设置 `DIFFSYNTH_DOWNLOAD_SOURCE=huggingface`。不能与 `--dataset_base_path` 同时使用。
     * `--dataset_repeat`: 每个 epoch 中数据集重复的次数。
     * `--dataset_num_workers`: 每个 Dataloder 的进程数量。
     * `--data_file_keys`: 元数据中需要加载的字段名称，通常是图像或视频文件的路径，以 `,` 分隔。
