@@ -41,7 +41,7 @@
 
 > 目前本项目的开发人员有限，大部分工作由 [Artiprocher](https://github.com/Artiprocher) 和 [mi804](https://github.com/mi804) 负责，因此新功能的开发进展会比较缓慢，issue 的回复和解决速度有限，我们对此感到非常抱歉，请各位开发者理解。
 
-- **2026年12月22日** 我们更新了 Research Tutorial 部分的《从零开始训练一个文生图模型》，这篇技术文章可以帮助你以极低的成本训练一个 1B 的文生图模型，代码非常简洁易懂，高校和企业完全有能力复现这个模型的训练。请参考[文档](/docs/zh/Research_Tutorial/train_from_scratch.md)、[样例代码](/examples/train_from_scratch/)、[模型](https://modelscope.cn/models/DiffSynth-Studio/AAAImageModel)。
+- **2026年12月22日** 我们更新了 Research Tutorial 部分的《从零开始训练一个文生图模型》，这篇技术文章可以帮助你以极低的成本训练一个 1B 的文生图模型，代码非常简洁易懂，高校和企业完全有能力复现这个模型的训练。请参考[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Research_Tutorial/train_from_scratch.html)、[样例代码](/examples/train_from_scratch/)、[模型](https://modelscope.cn/models/DiffSynth-Studio/AAAImageModel)。
 
 - **2026年12月11日** 我们新增支持了 ACE-Music-V1-Flash，一个音乐生成模型。详情请参考[文档](/docs/zh/Model_Details/ACE-Music.md)和[示例代码](/examples/ace_music/)。
 
