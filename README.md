@@ -41,6 +41,8 @@ See also:
 
 > Currently, the development personnel of this project are limited, with most of the work handled by [Artiprocher](https://github.com/Artiprocher) and [mi804](https://github.com/mi804). Therefore, the progress of new feature development will be relatively slow, and the speed of responding to and resolving issues is limited. We apologize for this and ask developers to understand.
 
+- **December 22, 2026** We updated the "Training a Text-to-Image Model from Scratch" article in the Research Tutorial section. This technical article helps you train a 1B text-to-image model at extremely low cost, with very concise and easy-to-understand code; universities and enterprises are fully capable of reproducing the training of this model. Please refer to the [documentation](/docs/en/Research_Tutorial/train_from_scratch.md), [example code](/examples/train_from_scratch/), and [model](https://modelscope.cn/models/DiffSynth-Studio/AAAImageModel).
+
 - **December 11, 2026** We have added support for ACE-Music-V1-Flash, a music generation model. For details, please refer to the [documentation](/docs/en/Model_Details/ACE-Music.md) and [example code](/examples/ace_music/).
 
 - **December 10, 2026**: Ideogram 4.6 open-sourced. Support includes text-to-image and image editing inference, low VRAM inference, full training, and LoRA training for the BF16, FP8, and NF4 checkpoints. For details, please refer to the [documentation](/docs/en/Model_Details/Ideogram-4.6.md) and [example code](/examples/ideogram4_6/).
