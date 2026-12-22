@@ -148,6 +148,8 @@ if current_sequence_parallel_state() is not None and (attn_mask is not None or k
 ### 3.2 recipe 怎么写
 
 ```python
+import torch
+
 from ..core.distributed import sequence_parallel_recipe
 
 @sequence_parallel_recipe(

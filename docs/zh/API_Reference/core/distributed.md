@@ -170,6 +170,8 @@ full = all_gather_sequence(local, dim=1, group=group)            # 按 rank 顺�
 `sequence_parallel_recipe` 是模型侧唯一需要写的并行代码，它是一个类装饰器：
 
 ```python
+import torch
+
 from diffsynth.core.distributed import sequence_parallel_recipe
 
 @sequence_parallel_recipe(
