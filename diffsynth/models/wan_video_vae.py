@@ -1080,6 +1080,8 @@ class WanVideoVAE(nn.Module):
 
     def build_1d_mask(self, length, left_bound, right_bound, border_width):
         x = torch.ones((length,))
+        if border_width == 0:
+            return x
         if not left_bound:
             x[:border_width] = (torch.arange(border_width) + 1) / border_width
         if not right_bound:
