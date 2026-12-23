@@ -722,6 +722,12 @@ z_image_series = [
         "model_class": "diffsynth.models.z_image_dit.ZImageDiT",
         "state_dict_converter": "diffsynth.utils.state_dict_converters.z_image_dit.ZImageDiTStateDictConverter",
     },
+    {
+        # Example: ModelConfig(model_id="DiffSynth-Studio/Nanoty-T2I-0.6B", origin_file_pattern="model.safetensors")
+        "model_hash": "8ca01ecfe1be86c2a2a400843b544f3d",
+        "model_name": "z_image_dit",
+        "model_class": "diffsynth.models.nanoty_z_image_dit.NanotyZImageDiT",
+    }
 ]
 """
 Offical model repo: https://www.modelscope.cn/models/Lightricks/LTX-2
