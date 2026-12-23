@@ -116,6 +116,7 @@ class ViduS3AvatarPipeline(BasePipeline):
         progress_bar_cmd: Callable = tqdm,
         kv_compress_config: list | dict | None = None,
         context_video: list[Image.Image] | None = None,
+        use_refiner: bool = True,
     ):
         self.scheduler.set_timesteps(special_case="avatar")
         inputs_shared = {
@@ -130,7 +131,10 @@ class ViduS3AvatarPipeline(BasePipeline):
         for unit in self.units:
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
         latents = self.denoise_backbone(inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd)
-        frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
+        if use_refiner:
+            frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
+        else:
+            frames = decode_backbone_latents(self, latents)
         return self.vae_output_to_video(frames, pattern="T C H W")
 
     @torch.no_grad()
@@ -651,6 +655,13 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
             use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
         )
         return {"input_latents": target, **conditions}
+
+
+def decode_backbone_latents(pipe, latents, tiled=False):
+    pipe.load_models_to_device(("vae",))
+    latent = torch.cat(latents, dim=2).to(dtype=pipe.torch_dtype)
+    frames = pipe.vae.decode([latent[0]], device=pipe.device, tiled=tiled)
+    return frames.float().clamp_(-1, 1).squeeze(0).permute(1, 0, 2, 3).contiguous().cpu()
 
 
 def slice_audio_chunk(audio_ref, speech_cond, chunk_id):

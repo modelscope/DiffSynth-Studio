@@ -165,9 +165,10 @@ images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
 * `reference_time_ranges`: 与 `references` 一一对应的 `[start, end]` 秒区间，按 0.5 秒 chunk 粒度生效（`start <= t < end`）；未被任何区间覆盖的时间不使用参考图，末段不自动延展。只有一组参考图时可省略（默认 `[0, duration]`）。
 * `context_video`: 可选，上下文视频帧列表（PIL Image），按 24 fps 与生成视频逐帧对齐；取 `1 + duration*24` 帧，不足补黑帧、超出截断。仅 Avatar-Mini 支持。
 * `duration`: 生成时长（秒），0.5 秒步进，≥1 秒。
-* `height` / `width`: 分辨率（像素，默认 `512×512`），取整到 16 的倍数；**输出视频分辨率恒为其 2×**（默认输出 `1024×1024`）。参考图按 `height*width` 面积保各自宽高比缩放。
+* `height` / `width`: 分辨率（像素，默认 `512×512`），取整到 16 的倍数；`use_refiner=True` 时**输出视频分辨率为其 2×**（默认输出 `1024×1024`），`False` 时与其相同。参考图按 `height*width` 面积保各自宽高比缩放。
 * `seed`: 随机种子，默认 42。
 * `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。
+* `use_refiner`: 默认 `True`，经 refiner 精修后输出 2× 分辨率；`False` 时跳过 refiner，直接用 VAE 解码 backbone latent，输出 1× 分辨率，耗时约减半，且无需加载 refiner 权重。
 
 ### 流式 Avatar（`ViduS3AvatarStreamingPipeline`）
 
@@ -273,9 +274,10 @@ write_video_audio(images, None, audio_sample_rate=48000, output_path="video_Vidu
 * `prompt`: 单段静态提示词。
 * `video`: 源视频，PIL 图像列表。帧数向下截断到 `4k+1` 以匹配因果分块结构；输出时长与输入一致。`VideoData` 可将视频文件读成可按索引取帧的 PIL 序列。
 * `reference_images`: 0–2 张参考图，顺序对应提示词中的 `<Image1>/<Image2>`。不给参考图时为纯文本引导编辑。
-* `height` / `width`: 分辨率（像素，默认 `512×512`），取整到 16 的倍数；**输出视频分辨率恒为其 2×**（默认输出 `1024×1024`）。参考图按 `height*width` 面积保各自宽高比缩放。
+* `height` / `width`: 分辨率（像素，默认 `512×512`），取整到 16 的倍数；`use_refiner=True` 时**输出视频分辨率为其 2×**（默认输出 `1024×1024`），`False` 时与其相同。参考图按 `height*width` 面积保各自宽高比缩放。
 * `seed`: 随机种子，默认 42。
 * `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。
+* `use_refiner`: 默认 `True`，经 refiner 精修后输出 2× 分辨率；`False` 时跳过 refiner，直接用 VAE 解码 backbone latent，输出 1× 分辨率，耗时约减半，且无需加载 refiner 权重。
 
 Editing 无音频分支，输出为无声视频——如需声音请自行混入源音频。
 

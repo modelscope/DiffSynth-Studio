@@ -16,7 +16,7 @@ from ..models.vidu_s3_refiner import ViduS3Refiner
 from ..models.vidu_s3_text_encoder import ViduS3TextEncoder
 from ..models.vidu_s3_light_vae import ViduS3LightVAE
 from ..models.wan_video_vae import WanVideoVAE38
-from .vidu_s3 import ViduS3AvatarUnit_InputImageEmbedder, ViduS3AvatarUnit_InputVideoEmbedder, ViduS3AvatarUnit_PromptEmbedder
+from .vidu_s3 import ViduS3AvatarUnit_InputImageEmbedder, ViduS3AvatarUnit_InputVideoEmbedder, ViduS3AvatarUnit_PromptEmbedder, decode_backbone_latents
 
 
 class ViduS3EditingPipeline(BasePipeline):
@@ -91,6 +91,7 @@ class ViduS3EditingPipeline(BasePipeline):
         rand_device: str = "cpu",
         progress_bar_cmd: Callable = tqdm,
         kv_compress_config: list | dict | None = None,
+        use_refiner: bool = True,
     ):
         self.scheduler.set_timesteps(special_case="editing")
         inputs_shared = {
@@ -103,7 +104,10 @@ class ViduS3EditingPipeline(BasePipeline):
         for unit in self.units:
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
         latents = self.denoise_backbone(inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd)
-        frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
+        if use_refiner:
+            frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
+        else:
+            frames = decode_backbone_latents(self, latents)
         return self.vae_output_to_video(frames, pattern="T C H W")
 
     @torch.no_grad()

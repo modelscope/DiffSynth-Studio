@@ -165,9 +165,10 @@ Parameters:
 * `reference_time_ranges`: `[start, end]` second pairs aligned with `references`, applied at 0.5s chunk granularity (`start <= t < end`). Time not covered by any range uses no reference image, and the last segment is not extended. May be omitted for a single set (defaults to `[0, duration]`).
 * `context_video`: optional list of context video frames (PIL Images) aligned frame-by-frame with the generated video at 24 fps; `1 + duration*24` frames are used, padded with black frames if shorter and truncated if longer. Avatar-Mini only.
 * `duration`: clip length in seconds, 0.5s steps, ≥1s.
-* `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; **the output video is always 2× these values** (default output `1024×1024`). Reference images are fitted to the `height*width` area keeping their own aspect ratio.
+* `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; with `use_refiner=True` **the output video is 2× these values** (default output `1024×1024`), with `False` it matches them. Reference images are fitted to the `height*width` area keeping their own aspect ratio.
 * `seed`: random seed, default 42.
 * `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
+* `use_refiner`: `True` (default) runs the refiner and outputs 2× resolution; `False` skips the refiner and decodes the backbone latents directly with the VAE, giving 1× resolution at roughly half the runtime, without loading refiner weights.
 
 ### Streaming Avatar (`ViduS3AvatarStreamingPipeline`)
 
@@ -273,9 +274,10 @@ Parameters:
 * `prompt`: a single static prompt.
 * `video`: source video as a list of PIL images. The frame count is truncated down to `4k+1` to match the causal chunk structure; the output duration mirrors the input. `VideoData` reads a video file into indexable PIL frames.
 * `reference_images`: 0–2 images, ordered to match `<Image1>/<Image2>` in the prompt. With no reference image the edit is text-guided.
-* `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; **the output video is always 2× these values** (default output `1024×1024`). Reference images are fitted to the `height*width` area keeping their own aspect ratio.
+* `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; with `use_refiner=True` **the output video is 2× these values** (default output `1024×1024`), with `False` it matches them. Reference images are fitted to the `height*width` area keeping their own aspect ratio.
 * `seed`: random seed, default 42.
 * `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
+* `use_refiner`: `True` (default) runs the refiner and outputs 2× resolution; `False` skips the refiner and decodes the backbone latents directly with the VAE, giving 1× resolution at roughly half the runtime, without loading refiner weights.
 
 Editing has no audio branch; its output is silent video — mux the source audio separately if needed.
 
