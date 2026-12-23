@@ -7,6 +7,7 @@ import json
 import torch
 from diffsynth.utils.data.audio import read_audio, convert_to_stereo
 from PIL import Image
+from tqdm import tqdm
 from diffsynth.pipelines.vidu_s3 import ViduS3AvatarPipeline, ModelConfig
 from diffsynth.pipelines.vidu_s3_streaming import ViduS3AvatarStreamingPipeline
 from diffsynth.core.attention.registry import register_attention_implementation
@@ -92,7 +93,7 @@ prompts, time_ranges = load_timeline("data/diffsynth_example_dataset/vidu_s3/Vid
 duration = 10
 stream_pipe.init(first_frame, height=688, width=384, seed=42)
 images = []
-for index in range(round(duration * 2)):
+for index in tqdm(range(round(duration * 2))):
     prompt = [p for p, (start, _) in zip(prompts, time_ranges) if start <= index * 0.5][-1]
     chunk = audio[..., index * 24000:(index + 1) * 24000]
     images += stream_pipe(prompt=prompt, audio=chunk, audio_sample_rate=sample_rate)

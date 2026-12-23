@@ -125,12 +125,13 @@ write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Reference-Ent
 
 ## Model Inference
 
-Vidu-S3 exposes two separate pipelines with distinct input signatures:
+Vidu-S3 exposes the following pipelines:
 
 * `ViduS3AvatarPipeline` (`diffsynth.pipelines.vidu_s3`) — audio-driven portrait animation (IA2V).
 * `ViduS3EditingPipeline` (`diffsynth.pipelines.vidu_s3_editing`) — reference-image-guided video editing (V2V).
+* `ViduS3AvatarStreamingPipeline` (`diffsynth.pipelines.vidu_s3_streaming`) — strictly causal streaming variant of Avatar, consuming and emitting one 0.5s chunk at a time.
 
-Models are loaded via `from_pretrained`; see [Loading Models](../Pipeline_Usage/Model_Inference.md#loading-models). Both pipelines return a list of PIL images, using a backbone that generates low-resolution chunks causally, a refiner that performs 2x latent upsampling with a single refinement step, and LightVAE streaming decoding.
+Models are loaded via `from_pretrained`; see [Loading Models](../Pipeline_Usage/Model_Inference.md#loading-models). These pipelines return a list of PIL images, using a backbone that generates low-resolution chunks causally, a refiner that performs 2x latent upsampling with a single refinement step, and LightVAE streaming decoding.
 
 ### Attention Backend
 
@@ -161,10 +162,48 @@ Parameters:
 * `audio_sample_rate` specifies the input audio sample rate and defaults to 48000 Hz. Audio is automatically resampled based on this value.
 * `references`: optional reference images grouped by time segment; `references[i]` is the active set for segment i (up to 3 images per segment, `[]` means no reference image in that segment).
 * `reference_time_ranges`: `[start, end]` second pairs aligned with `references`, applied at 0.5s chunk granularity (`start <= t < end`). Time not covered by any range uses no reference image, and the last segment is not extended. May be omitted for a single set (defaults to `[0, duration]`).
+* `context_video`: optional list of context video frames (PIL Images) aligned frame-by-frame with the generated video at 24 fps; `1 + duration*24` frames are used, padded with black frames if shorter and truncated if longer. Avatar-Mini only.
 * `duration`: clip length in seconds, 0.5s steps, ≥1s.
 * `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; **the output video is always 2× these values** (default output `1024×1024`). Reference images are fitted to the `height*width` area keeping their own aspect ratio.
 * `seed`: random seed, default 42.
 * `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
+
+### Streaming Avatar (`ViduS3AvatarStreamingPipeline`)
+
+`ViduS3AvatarStreamingPipeline` subclasses `ViduS3AvatarPipeline` and loads weights the same way, but replaces whole-clip generation with **strictly causal streaming**: each call receives only the current 0.5s of input — no total duration and no future audio are required — and returns the frames for that chunk.
+
+```python
+from diffsynth.pipelines.vidu_s3_streaming import ViduS3AvatarStreamingPipeline
+
+pipe = ViduS3AvatarStreamingPipeline.from_pretrained(...)  # same arguments as ViduS3AvatarPipeline
+pipe.init(first_frame, height=688, width=384, seed=42)
+images = []
+for chunk_id in range(20):  # 10 seconds = 20 chunks of 0.5s
+    chunk = audio[..., chunk_id * 24000:(chunk_id + 1) * 24000]
+    images += pipe(prompt=prompt, audio=chunk, audio_sample_rate=48000)
+pipe.clear()
+```
+
+`init(first_frame, height=512, width=512, seed=42, rand_device="cpu", use_refiner=True, kv_compress_config=None)` starts a new stream:
+
+* `first_frame` / `height` / `width` / `seed` / `rand_device` / `kv_compress_config`: same meaning as in the offline Avatar pipeline.
+* `use_refiner`: `True` (default) runs the refiner and outputs 2× resolution; `False` skips the refiner and decodes backbone latents directly with LightVAE, outputting 1× resolution without loading refiner weights.
+
+`__call__(prompt, audio, audio_sample_rate=48000, references=None, context_video=None)` generates one chunk; every input applies to that chunk only:
+
+* `prompt`: prompt string for this chunk. Prompts already encoded hit the cache, so the text encoder is not run again.
+* `audio` / `audio_sample_rate`: the 0.5s of audio for this chunk (24000 samples at 48 kHz), shaped `[C, T]` or `[1, C, T]`, zero-padded if shorter; a zero tensor means silent driving.
+* `references`: reference images active in this chunk (up to 3).
+* `context_video`: the 12 context frames for this chunk (Avatar-Mini only).
+
+`clear()` resets the backbone KV-Cache and the refiner / LightVAE streaming state to start a new sequence; the prompt embedding cache is kept, and `init()` calls it internally.
+
+Output and state:
+
+* The first call returns 13 frames (the anchor frame from `first_frame` plus 12), later calls return 12 each, matching the offline `1 + 12N` layout.
+* Cross-chunk state (backbone sliding-window KV, refiner window, LightVAE causal cache, noise generators) is maintained inside the pipeline, so memory does not grow with stream length.
+
+See the streaming block at the end of [Vidu-S3-Mini-Avatar.py](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar.py) for a complete call.
 
 ### Editing (`ViduS3EditingPipeline`)
 

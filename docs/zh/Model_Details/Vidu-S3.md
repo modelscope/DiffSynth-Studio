@@ -125,12 +125,13 @@ write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Reference-Ent
 
 ## 模型推理
 
-Vidu-S3 提供两个输入规范不同的独立 pipeline：
+Vidu-S3 提供以下 pipeline：
 
 * `ViduS3AvatarPipeline`（`diffsynth.pipelines.vidu_s3`）——音频驱动人像动画（IA2V）。
 * `ViduS3EditingPipeline`（`diffsynth.pipelines.vidu_s3_editing`）——参考图引导视频编辑（V2V）。
+* `ViduS3AvatarStreamingPipeline`（`diffsynth.pipelines.vidu_s3_streaming`）——Avatar 的严格因果流式版本，逐 0.5 秒 chunk 输入输出。
 
-模型通过 `from_pretrained` 加载，详见[加载模型](../Pipeline_Usage/Model_Inference.md#加载模型)。两个 pipeline 均返回 PIL 图像列表，采用 backbone 低分辨率分块因果生成、refiner 2x latent 上采样单步精修、LightVAE 流式解码。
+模型通过 `from_pretrained` 加载，详见[加载模型](../Pipeline_Usage/Model_Inference.md#加载模型)。这些 pipeline 均返回 PIL 图像列表，采用 backbone 低分辨率分块因果生成、refiner 2x latent 上采样单步精修、LightVAE 流式解码。
 
 ### 注意力后端
 
@@ -161,10 +162,48 @@ images = pipe(prompts=prompts, time_ranges=time_ranges, first_frame=first_frame,
 * `audio_sample_rate` 指定输入音频的采样率，默认为 48000 Hz。系统会根据该值自动重采样。
 * `references`: 可选，按时间段分组的参考图；`references[i]` 是第 i 段活跃的参考图列表（每段 ≤3 张，`[]` 表示该段不使用参考图）。
 * `reference_time_ranges`: 与 `references` 一一对应的 `[start, end]` 秒区间，按 0.5 秒 chunk 粒度生效（`start <= t < end`）；未被任何区间覆盖的时间不使用参考图，末段不自动延展。只有一组参考图时可省略（默认 `[0, duration]`）。
+* `context_video`: 可选，上下文视频帧列表（PIL Image），按 24 fps 与生成视频逐帧对齐；取 `1 + duration*24` 帧，不足补黑帧、超出截断。仅 Avatar-Mini 支持。
 * `duration`: 生成时长（秒），0.5 秒步进，≥1 秒。
 * `height` / `width`: 分辨率（像素，默认 `512×512`），取整到 16 的倍数；**输出视频分辨率恒为其 2×**（默认输出 `1024×1024`）。参考图按 `height*width` 面积保各自宽高比缩放。
 * `seed`: 随机种子，默认 42。
 * `kv_compress_config`: 可选，backbone KV-Cache 的压缩方案列表，默认 `None`（不压缩）。例如 `[{"method": "entropack", "target_bpp": 8.0}]`，其中 `target_bpp` 为压缩后每个数值占用的比特数（bf16 原始为 16 比特），压缩率约为 `16 / target_bpp`。可用方案与取值详见[上下文压缩](../Pipeline_Usage/KV_Cache_Compression.md)。
+
+### 流式 Avatar（`ViduS3AvatarStreamingPipeline`）
+
+`ViduS3AvatarStreamingPipeline` 继承自 `ViduS3AvatarPipeline`，权重加载方式完全相同，把整段生成换成**严格因果的流式**：每次只提供当前 0.5 秒的输入，无需预知总时长或未来音频，每次调用返回该 chunk 的视频帧。
+
+```python
+from diffsynth.pipelines.vidu_s3_streaming import ViduS3AvatarStreamingPipeline
+
+pipe = ViduS3AvatarStreamingPipeline.from_pretrained(...)  # 参数与 ViduS3AvatarPipeline 一致
+pipe.init(first_frame, height=688, width=384, seed=42)
+images = []
+for chunk_id in range(20):  # 10 秒 = 20 个 0.5 秒 chunk
+    chunk = audio[..., chunk_id * 24000:(chunk_id + 1) * 24000]
+    images += pipe(prompt=prompt, audio=chunk, audio_sample_rate=48000)
+pipe.clear()
+```
+
+`init(first_frame, height=512, width=512, seed=42, rand_device="cpu", use_refiner=True, kv_compress_config=None)` 开启一条新流：
+
+* `first_frame` / `height` / `width` / `seed` / `rand_device` / `kv_compress_config`: 含义与离线 Avatar 相同。
+* `use_refiner`: 默认 `True`，经 refiner 精修，输出 2× 分辨率；`False` 时跳过 refiner，直接用 LightVAE 流式解码 backbone latent，输出 1× 分辨率，且无需加载 refiner 权重。
+
+`__call__(prompt, audio, audio_sample_rate=48000, references=None, context_video=None)` 生成一个 chunk，输入均只作用于该 chunk：
+
+* `prompt`: 该 chunk 的提示词字符串。已编码过的 prompt 命中缓存，不重复跑 text encoder。
+* `audio` / `audio_sample_rate`: 该 chunk 的 0.5 秒音频（48 kHz 下为 24000 样本），形状 `[C, T]` 或 `[1, C, T]`，不足补零；全零张量即静音驱动。
+* `references`: 该 chunk 生效的参考图列表（≤3 张）。
+* `context_video`: 该 chunk 对应的 12 帧上下文视频（仅 Avatar-Mini 支持）。
+
+`clear()` 清空 backbone KV-Cache、refiner 与 LightVAE 的流式状态，用于开始新序列；prompt embedding 缓存保留，`init()` 内部也会先调用它。
+
+输出与状态：
+
+* 首次调用返回 13 帧（锚定 `first_frame` 的首帧 + 12 帧），之后每次 12 帧，累计与离线 `1 + 12N` 帧一致。
+* 跨 chunk 状态（backbone 滑窗 KV、refiner 窗口、LightVAE 因果缓存、噪声发生器）由 pipeline 内部维护，显存占用不随流长度增长。
+
+完整调用见 [Vidu-S3-Mini-Avatar.py](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar.py) 末尾的流式示例。
 
 ### Editing（`ViduS3EditingPipeline`）
 
