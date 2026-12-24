@@ -1,5 +1,3 @@
-"""Vidu-S3 Pro backbone (MoE DiT): per-step denoising primitives, single-GPU native weights."""
-
 import math
 from typing import NamedTuple, TypedDict
 
@@ -9,8 +7,10 @@ from torch.nn import functional as F
 
 from .vidu_s3_kernels import RotaryPhases, apply_rotary, video_rotary, temporal_rotary, ExpertRouting, dispatch, combine, grouped_bf16_linear
 from ..core.attention import attention_forward
+from ..core.distributed import current_sequence_parallel_state, parallel_context, sequence_parallel_recipe
+from ..core.distributed.ep import ExpertShardedMoEMixin
 from ..core.vram.dtype_guard import DtypeGuardMixin
-from .vidu_s3_dit import AdaLN, TimestepEmbedding, CaptionEmbedding
+from .vidu_s3_dit import AdaLN, TimestepEmbedding, CaptionEmbedding, ChunkAttention, HeadAttention
 from .vidu_s3_kvcache import pack_kv, unpack_kv, kv_tokens
 
 
@@ -91,17 +91,43 @@ class Router(DtypeGuardMixin, nn.Module):
         return weights / weights.sum(dim=-1, keepdim=True), indices
 
 
-class MoE(nn.Module):
-    def __init__(self, hidden: int, experts: int, expert_hidden: int, top_k: int):
+class MoE(ExpertShardedMoEMixin, nn.Module):
+    def __init__(self, hidden: int, experts: int, expert_hidden: int, top_k: int, *, ep_size=1):
         super().__init__()
+        if experts % ep_size != 0:
+            raise ValueError("num_experts must be divisible by ep_size")
         self.router = Router(hidden, experts, top_k)
-        self.experts = GroupedMLP(experts, hidden, expert_hidden)
+        self.experts = GroupedMLP(experts // ep_size, hidden, expert_hidden)
 
-    def forward(self, x: Tensor) -> Tensor:
+    @property
+    def ep_num_experts(self):
+        return self.router.gate.out_features
+
+    def from_pure(self, ep_size):
+        fc1 = self.experts.linear_fc1
+        return MoE(fc1.in_features, self.ep_num_experts, fc1.out_features, self.router.top_k, ep_size=ep_size)
+
+    def _ep_row_range(self):
+        rows = self.experts.linear_fc1.num_experts
+        rank = parallel_context.get_expert_rank()
+        return rank * rows, (rank + 1) * rows
+
+    def forward(self, x: Tensor, *, replicated=False) -> Tensor:
         if len(x) == 0:
             return x
+        if self.ep_sharded:
+            replicated = replicated or current_sequence_parallel_state() is None
+            if not replicated:
+                tokens = x.expand(1, parallel_context.get_expert_world_size(), -1, -1)
+                x = self.ep_dispatch(tokens)[0, 0]
         weights, indices = self.router(x)
-        routing = dispatch(indices, self.router.gate.out_features)
+        if self.ep_sharded:
+            start, stop = self._ep_row_range()
+            routing = dispatch(indices - start, stop - start)
+            out = combine(self.experts(x, routing), weights, routing, output_dtype=torch.float32)
+            return self.ep_combine(out[None, None], replicated=replicated)[0, 0].to(x.dtype)
+
+        routing = dispatch(indices, self.ep_num_experts)
         return combine(self.experts(x, routing), weights, routing)
 
 
@@ -142,7 +168,7 @@ class MLP(nn.Module):
         self.linear_fc1 = nn.Linear(hidden, ffn, bias=False)
         self.linear_fc2 = nn.Linear(ffn, hidden, bias=False)
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor, *, replicated=False) -> Tensor:
         return self.linear_fc2(F.gelu(self.linear_fc1(x)))
 
 
@@ -152,6 +178,7 @@ class MoEAttention(nn.Module):
         avatar: bool, last: bool,
     ):
         super().__init__()
+        self.head_attention = HeadAttention()
         self.heads, self.head_dim = heads, hidden // heads
         self.x_qkv = nn.Linear(hidden, 3 * hidden, bias=False)
         self.x_proj = nn.Linear(hidden, hidden, bias=False)
@@ -182,8 +209,6 @@ class MoEAttention(nn.Module):
         else:
             ck, cv = caption_kv
         identity = self.r_embed(torch.zeros(1, dtype=torch.long, device=q.device))[0].to(q.dtype)
-        q = apply_rotary(self.q_layernorm(q), pos.video) + identity
-        k = apply_rotary(self.k_layernorm(raw_k), pos.video) + identity
         aq = apply_rotary(self.a_q_layernorm(aq), pos.audio)
         ak = apply_rotary(self.a_k_layernorm(raw_ak), pos.audio)
         video_keys, video_values, audio_keys, audio_values = [], [], [], []
@@ -200,29 +225,48 @@ class MoEAttention(nn.Module):
         ref_out = None
         if pos.references is not None:
             rq, rk, rv = (x.contiguous() for x in self.x_qkv(refs).unflatten(-1, shape).unbind(-2))
-            identity = self.r_embed(pos.reference_ids).to(rk.dtype).unsqueeze(1)
-            rk = apply_rotary(self.k_layernorm(rk), pos.references) + identity
+            ref_identity = self.r_embed(pos.reference_ids).to(rk.dtype).unsqueeze(1)
+            rk = apply_rotary(self.k_layernorm(rk), pos.references) + ref_identity
             video_keys.append(rk)
             video_values.append(rv)
             if self.c_proj is not None:
-                rq = apply_rotary(self.q_layernorm(rq), pos.references) + identity
+                rq = apply_rotary(self.q_layernorm(rq), pos.references) + ref_identity
                 # Keep each image's Q quantization boundary, as in RIST2V.
-                outputs = [attention_forward(query[None], rk[None], rv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
+                outputs = [self.head_attention(query[None], rk[None], rv[None])[0]
                            for query in rq.split(pos.reference_sizes)]
                 ref_out = self.x_proj(torch.cat(outputs).flatten(1))
-        video_keys.extend((k, ak, ck))
-        video_values.extend((v, av, cv))
+        attend = ChunkAttention(pos.video.cos.shape[0], self.attend_avatar, pos.video, identity,
+                                video_keys, video_values, ak, av, ck, cv)
+        out = attention_forward(
+            q[None], raw_k[None], v[None],
+            q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
+            customized_attention_forward=attend,
+        )
+        video_out = self.x_proj(out[0].flatten(1))
         audio_keys.extend((ak, ck))
         audio_values.extend((av, cv))
-        out = attention_forward(q[None], torch.cat(video_keys)[None], torch.cat(video_values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
-        video_out = self.x_proj(out[0].flatten(1))
-        out = attention_forward(aq[None], torch.cat(audio_keys)[None], torch.cat(audio_values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
+        out = self.head_attention(aq[None], torch.cat(audio_keys)[None], torch.cat(audio_values)[None])
         audio_out = self.a_proj(out[0].flatten(1))
         caption_out = None
         if self.c_proj is not None and caption_kv is None:
-            out = attention_forward(cq[None], ck[None], cv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
+            out = self.head_attention(cq[None], ck[None], cv[None])
             caption_out = self.c_proj(out[0].flatten(1))
-        return video_out, audio_out, ref_out, caption_out, (raw_k, v, raw_ak, av)
+        return video_out, audio_out, ref_out, caption_out, (*attend.kv, raw_ak, av)
+
+    def attend_avatar(self, q, k, v, rope, identity, keys, values, ak, av, ck, cv):
+        q, raw_k, v = q[0], k[0].contiguous(), v[0].contiguous()
+        q = apply_rotary(self.q_layernorm(q), rope) + identity
+        k = apply_rotary(self.k_layernorm(raw_k), rope) + identity
+        keys.extend((k, ak, ck))
+        values.extend((v, av, cv))
+        # Video history already holds local heads. The other streams are replicated.
+        heads = q.shape[1]
+        if heads != self.heads:
+            start = parallel_context.get_sequence_rank() * heads
+            keys = [x if x.shape[1] == heads else x.narrow(1, start, heads) for x in keys]
+            values = [x if x.shape[1] == heads else x.narrow(1, start, heads) for x in values]
+        out = self.head_attention(q[None], torch.cat(keys)[None], torch.cat(values)[None])
+        return out, (raw_k, v)
 
     def prefill_editing(self, refs, caption, reference_ropes, reference_segment):
         shape = (self.heads, 3, self.head_dim)
@@ -264,18 +308,34 @@ class MoEAttention(nn.Module):
         qkv = self.x_qkv(video)
         q, k, v = (x.contiguous() for x in qkv.unflatten(-1, shape).unbind(-2))
         del qkv
+        if source is not None:
+            sq, sk, sv = self.x_qkv(source).unflatten(-1, shape).unbind(-2)
+            q, k, v = torch.stack((q, sq)), torch.stack((k, sk)), torch.stack((v, sv))
+        else:
+            q, k, v = q[None], k[None], v[None]
+        attend = ChunkAttention(pos.video.cos.shape[0], self.attend_editing, conditions, pos, history, cache_sink, workspace)
+        out = attention_forward(
+            q, k, v, q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
+            customized_attention_forward=attend,
+        )
+        video_out = self.x_proj(out[0].flatten(1))
+        source_out = self.x_proj(out[1].flatten(1)) if len(out) == 2 else None
+        return video_out, source_out, attend.kv
+
+    def attend_editing(self, q, k, v, conditions, pos, history, cache_sink, workspace):
+        has_source = len(q) == 2
+        if has_source:
+            sq, sk, sv = q[1], k[1], v[1]
+        q, k, v = q[0], k[0], v[0].clone() if has_source else v[0].contiguous()
         normalized_k = self.k_layernorm(k)
         q = apply_rotary(self.q_layernorm(q), pos.video, fused=True)
         k = apply_rotary(normalized_k, pos.video, fused=True)
-        if source is not None:
-            qkv = self.x_qkv(source)
-            sq, sk, sv = (x.contiguous() for x in qkv.unflatten(-1, shape).unbind(-2))
-            del qkv
+        if has_source:
             sq = apply_rotary(self.q_layernorm(sq), pos.video, fused=True)
             sk = apply_rotary(self.k_layernorm(sk), pos.video, fused=True)
             sq = apply_rotary(sq, pos.source_segment, low_precision=True)
             sk = apply_rotary(sk, pos.source_segment, low_precision=True)
-        if source is None:
+        if not has_source:
             # The first evaluation wrote the source slots; only replace target K/V.
             kv = workspace["kv"]
             start = sum(len(key) for key, _ in history)
@@ -288,16 +348,17 @@ class MoEAttention(nn.Module):
             kv = torch.cat(keys), torch.cat(values)
             if workspace is not None:
                 workspace["kv"] = kv
-        out = attention_forward(q[None], kv[0][None], kv[1][None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
-        del kv
-        video_out = self.x_proj(out[0].flatten(1))
-        source_out = None
-        if source is not None and self.c_proj is not None:
-            out = attention_forward(sq[None], sk[None], sv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
-            source_out = self.x_proj(out[0].flatten(1))
-        return video_out, source_out, (k if cache_sink else normalized_k, v)
+        out = self.head_attention(q[None], kv[0][None], kv[1][None])
+        if has_source and self.c_proj is not None:
+            out = torch.cat((out, self.head_attention(sq[None], sk[None], sv[None])))
+        return out, (k if cache_sink else normalized_k, v)
 
 
+@sequence_parallel_recipe(
+    split_dimensions_for_inputs={"video": 0},
+    gather_dimensions_for_outputs={"video": 0, "audio": None, "refs": None, "caption": None, "current": None},
+    no_exchange_modules=("self_attention.head_attention",),
+)
 class MoEBlock(nn.Module):
     def __init__(
         self, hidden: int, heads: int, *, ffn: int, condition_ffn: int, num_experts: int,
@@ -330,7 +391,7 @@ class MoEBlock(nn.Module):
             self.register_buffer("a_modulation", torch.cat(self.a_adamod(times[0]), dim=0), persistent=False)
         self.x_adamod = self.c_adamod = self.a_adamod = None
 
-    def avatar(
+    def forward(
         self, video, audio, refs, caption, step: int, pos, history, *,
         caption_kv: AvatarCaptionKV | None = None, caption_pending: list[AvatarCaptionKV] | None = None,
     ):
@@ -348,7 +409,7 @@ class MoEBlock(nn.Module):
         )
         if rx is not None:
             refs = refs + self.norm(rx) * rg
-            refs = refs + self.norm(self.x_mlp(self.norm(refs) * rms)) * rmg
+            refs = refs + self.norm(self.x_mlp(self.norm(refs) * rms, replicated=True)) * rmg
         video = video + self.norm(vx) * xg
         video = video + self.norm(self.x_mlp(self.norm(video) * xms)) * xmg
         audio = audio + self.norm(ax) * ag
@@ -366,7 +427,7 @@ class MoEBlock(nn.Module):
         )
         if rx is not None:
             refs = refs + self.norm(rx) * sg
-            refs = refs + self.norm(self.x_mlp(self.norm(refs) * sms)) * smg
+            refs = refs + self.norm(self.x_mlp(self.norm(refs) * sms, replicated=True)) * smg
         if not self.last:
             caption = caption + self.norm(cx) * cg
             caption = caption + self.norm(self.c_mlp(self.norm(caption) * cms)) * cmg
@@ -400,6 +461,15 @@ class MoEBlock(nn.Module):
         return video, source, current
 
 
+@sequence_parallel_recipe(
+    split_dimensions_for_inputs={"video": 0, "source": 0, "conditions": 1},
+    gather_dimensions_for_outputs={"video": 0, "source": 0, "current": None},
+    no_exchange_modules=("self_attention.head_attention",),
+)
+class EditingMoEBlock(MoEBlock):
+    forward = MoEBlock.editing
+
+
 class FinalLayer(nn.Module):
     def __init__(self, hidden: int, video_channels: int):
         super().__init__()
@@ -417,7 +487,16 @@ class FinalLayer(nn.Module):
         return self.linear(self.norm(x) * self.scale[step])
 
 
-class ViduS3AvatarMoEDiT(nn.Module):
+class ViduS3MoEDiT(nn.Module):
+    def ep_disk_ranges(self):
+        return {
+            f"{prefix}.experts.{name}.weight": module._ep_row_range()
+            for prefix, module in self.named_modules() if isinstance(module, MoE) and module.ep_sharded
+            for name in ("linear_fc1", "linear_fc2")
+        }
+
+
+class ViduS3AvatarMoEDiT(ViduS3MoEDiT):
     _repeated_blocks = ["MoEBlock"]
 
     def __init__(
@@ -523,7 +602,7 @@ class ViduS3AvatarMoEDiT(nn.Module):
             caption_kv = self.caption_cache or None
             caption_pending = self.caption_cache if not self.caption_cache else None
             for i, (block, history) in enumerate(zip(self.vidu_blocks, self.history)):
-                x, audio, refs, caption, current = block.avatar(
+                x, audio, refs, caption, current = block(
                     x, audio, refs, caption, step, pos, unpack_kv(history, self.kv_compressor),
                     caption_kv=None if caption_kv is None else caption_kv[i],
                     caption_pending=caption_pending,
@@ -543,8 +622,8 @@ class ViduS3AvatarMoEDiT(nn.Module):
         return result.float().reshape(frames, height, width, -1).permute(3, 0, 1, 2).unsqueeze(0).contiguous()
 
 
-class ViduS3EditingMoEDiT(nn.Module):
-    _repeated_blocks = ["MoEBlock"]
+class ViduS3EditingMoEDiT(ViduS3MoEDiT):
+    _repeated_blocks = ["EditingMoEBlock"]
 
     def __init__(
         self,
@@ -575,7 +654,7 @@ class ViduS3EditingMoEDiT(nn.Module):
         self.c_embed = CaptionEmbedding(text_dim, hidden_size, caption_length, buffer_dtype=torch.float32)
         self.timestep_embed = TimestepEmbedding(hidden_size)
         self.vidu_blocks = nn.ModuleList(
-            MoEBlock(
+            EditingMoEBlock(
                 hidden_size, num_attention_heads,
                 ffn=ffn_hidden_size, condition_ffn=condition_ffn_hidden_size,
                 num_experts=num_experts, expert_hidden_size=expert_hidden_size,
@@ -639,7 +718,7 @@ class ViduS3EditingMoEDiT(nn.Module):
             pending = []
             for i, block in enumerate(self.vidu_blocks):
                 history = unpack_kv(self.history[i], self.kv_compressor)
-                x, source, current = block.editing(
+                x, source, current = block(
                     x, source, step, self.conditions[i], pos, history, cache_sink, workspace=self.workspace[i],
                 )
                 if commit:

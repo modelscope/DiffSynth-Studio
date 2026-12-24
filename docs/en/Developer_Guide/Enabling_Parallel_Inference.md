@@ -90,7 +90,7 @@ ModuleList([Block, Other, Block, Block])   → two stacks: [0] and [2,3]
 
 Which classes count as blocks is decided by the model's declaration: `sequence_parallel_recipe` on a block class states which dimension of which inputs is the token dimension (see 3.2), and a class carrying that declaration is a block. `Other` in the example has no declaration; it is merely a gap in the indices, runs replicated in full, and therefore separates the surrounding Blocks into two stacks. With `gather_between_blocks=True` every block forms its own stack and sequences are complete between blocks (see Case 5).
 
-This gives the boundary: **shards exist only inside a stack**. Noise initialization, the denoising loop, the scheduler and VAE decoding outside the stack all see full tensors, identical on every rank.
+By default, the stack restores the full sequence at its exit. Noise initialization, the denoising loop, the scheduler and VAE decoding all see full tensors. Individual outputs can stay local to each rank (see Case 9).
 
 ### 2.3 How hook, sp_state and backend Cooperate
 
@@ -99,7 +99,7 @@ Attention is called from inside the model, so whether execution is split is conv
 1. **Stack entry**: `sp_hooks` splits each input according to its declaration (appending tail padding when the sequence length is not divisible), activates `sp_state`, and records each input's local length and tail padding.
 2. **Inside a block**: computation proceeds normally. At `attention_forward` it reads `sp_state`: no state, or state marked as no-exchange → call the local kernel directly, identical to single-GPU; otherwise → delegate to `sp_backend`.
 3. **Exchange node**: `sp_backend` performs an all-to-all into head shards, calls the same local kernel, then exchanges back into sequence shards. The output aligns with the local residual, and the block continues on its own segment.
-4. **Stack exit**: `sp_hooks` all-gathers the per-rank results back into the full sequence, trims the padding, and deactivates the state.
+4. At **stack exit**, `sp_hooks` gathers and trims outputs with a gather dimension, passes through outputs marked `None`, and deactivates the state.
 
 At most one state instance is active per thread; nesting is not supported.
 
@@ -165,7 +165,7 @@ Four parameters (the last two are chosen according to the structure; most models
 | Parameter | Description |
 | --- | --- |
 | `split_dimensions_for_inputs` | Input name → token dimension. Each tensor-bearing input is padded and split independently according to its own sequence length |
-| `gather_dimensions_for_outputs` | Input name → output gather dimension. **Insertion order is the return-value order**, independent of input order |
+| `gather_dimensions_for_outputs` | Specify a gather dimension for each output **in return order**. Use `None` to keep an output local to each rank |
 | `no_exchange_modules` | Submodule names whose internal attention performs no exchange (their K/V is replicated context) |
 | `kv_prefix_inputs` | Replicated-prefix input name → sequence dimension. These inputs are not split; their lengths are summed and used as the K/V prefix |
 
@@ -176,7 +176,10 @@ Key points for input declarations:
 * Tuples and lists (including namedtuples) are traversed recursively; tensor leaves under one argument must share the declared token dimension and length.
 * When the sequence length is not divisible, zeros are appended at the tail and trimmed at the exit through the associated input name. Padded tokens take part in attention; to obtain exact agreement, exclude them with `cu_seqlens` (segment boundaries of varlen attention, see Case 6) or a mask.
 
-Key points for output declarations: each key identifies which input's padding amount trims that output, and the value gives the gather dimension (which may differ from the split dimension); keys must appear in the input declaration. A single returned tensor takes one entry; a flat returned tuple/list takes one entry per tensor in return order. When a stream is absent entirely (its input is `None`), that output is returned as is.
+Declare one entry for a single tensor or one entry per top-level item of a tuple or list, in return order.
+
+* For an integer dimension, the key must name a declared input. The hook gathers the output along that dimension and trims the corresponding input's padding. If that input is `None`, the output passes through unchanged.
+* For `None`, the key labels the output and needs no matching input. The hook skips both gathering and trimming, even if an input with the same name was split.
 
 Usage of the last two parameters is covered in Cases 2 and 3. Keys of `kv_prefix_inputs` must not appear in `split_dimensions_for_inputs`.
 
@@ -324,6 +327,20 @@ def generate_think(self, ...):
 The denoising pass is sharded normally, with the cached keys declared as a replicated prefix through `kv_prefix_inputs`. Qwen-Image-2.1 works the same way: the first step `_forward_unsplit` turns parallelism off, applies segmented causal attention to the full joint sequence (text and image tokens concatenated into one) and writes the cache, while later decoding steps shard only the image tokens being generated.
 
 It works both as a context manager and as a decorator, and affects only the pass it wraps.
+
+#### Case 9: Keeping Video KV Local to Each Rank (`None`)
+
+Every Vidu-S3 Mini Editing block returns `target, source, video_kv`. Only the target and source videos need to be gathered at stack exit.
+
+```python
+@sequence_parallel_recipe(
+    split_dimensions_for_inputs={"target": 0, "source": 0, "conditions": 1},
+    gather_dimensions_for_outputs={"target": 0, "source": 0, "video_kv": None},
+    no_exchange_modules=("self_attention.head_attention",),
+)
+```
+
+After the QKV exchange, each rank sees every video position for its subset of attention heads. The attention callback removes padding and saves K/V for those heads. The same rank handles those heads in the next chunk, so it can read `history` without splitting it again and keep `video_kv` local. Avatar has one video stream and declares `{"video": 0, "video_kv": None}` for its outputs.
 
 ### 3.4 A Minimal Runnable Example
 

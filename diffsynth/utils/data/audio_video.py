@@ -122,7 +122,7 @@ def write_video_audio(
             or if `video_quality` is out of the 1 to 10 range.
     """
     duration = len(video) / fps
-    if audio_sample_rate is None:
+    if audio_sample_rate is None and audio is not None:
         audio_sample_rate = int(audio.shape[-1] / duration)
 
     if video_quality is not None and not 1 <= video_quality <= 10:
