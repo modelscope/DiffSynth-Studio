@@ -43,6 +43,8 @@ See also:
 
 - **December 23, 2026** We open-source [Vidu-S3-Pose-to-Avatar](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Pose-to-Avatar), pose-driven in-context control LoRAs for Vidu-S3 Avatar-Mini that animate a portrait first frame with the motion of a human pose video, with audio-driven lip sync. Both whole-clip and streaming inference are supported, together with low VRAM inference and LoRA training. See the [model card](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Pose-to-Avatar) and [example code](/examples/vidu_s3/model_inference/Vidu-S3-Pose-to-Avatar.py).
 
+- **December 22, 2026** We updated the "Training a Text-to-Image Model from Scratch" article in the Research Tutorial section. This technical article helps you train a 1B text-to-image model at extremely low cost, with very concise and easy-to-understand code; universities and enterprises are fully capable of reproducing the training of this model. Please refer to the [documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Research_Tutorial/train_from_scratch.html), [example code](/examples/train_from_scratch/), and [model](https://modelscope.cn/models/DiffSynth-Studio/AAAImageModel).
+
 - **December 11, 2026** We have added support for ACE-Music-V1-Flash, a music generation model. For details, please refer to the [documentation](/docs/en/Model_Details/ACE-Music.md) and [example code](/examples/ace_music/).
 
 - **December 10, 2026**: Ideogram 4.6 open-sourced. Support includes text-to-image and image editing inference, low VRAM inference, full training, and LoRA training for the BF16, FP8, and NF4 checkpoints. For details, please refer to the [documentation](/docs/en/Model_Details/Ideogram-4.6.md) and [example code](/examples/ideogram4_6/).

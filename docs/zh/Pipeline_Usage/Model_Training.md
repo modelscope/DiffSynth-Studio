@@ -27,7 +27,8 @@ examples/z_image/
 
 * 数据集基础配置
     * `--dataset_base_path`: 数据集的根目录。
-    * `--dataset_metadata_path`: 数据集的元数据文件路径。
+    * `--dataset_metadata_path`: 数据集的元数据文件路径。使用 `--dataset_id` 时，此参数为数据集内的相对路径。
+    * `--dataset_id`: 远端数据集 ID（ModelScope 或 HuggingFace）。设置后将自动下载数据集，不能再与 `--dataset_base_path` 同时使用。
     * `--dataset_repeat`: 每个 epoch 中数据集重复的次数。
     * `--dataset_num_workers`: 每个 Dataloder 的进程数量。
     * `--data_file_keys`: 元数据中需要加载的字段名称，通常是图像或视频文件的路径，以 `,` 分隔。
@@ -104,6 +105,20 @@ image_2.jpg,"a cat"
 > 适用于 Qwen-Image、FLUX 等图像生成模型的训练。
 
 </details>
+
+### 从远端直接下载数据集
+
+除了先手动下载数据集再通过 `--dataset_base_path` 指定本地路径外，训练脚本也支持通过 `--dataset_id` 直接从 ModelScope 或 HuggingFace 下载并加载数据集：
+
+```shell
+accelerate launch examples/z_image/model_training/train.py \
+  --dataset_id DiffSynth-Studio/diffsynth_example_dataset \
+  --dataset_metadata_path z_image/Z-Image/metadata.csv \
+  --dataset_repeat 50 \
+  ...
+```
+
+此时 `--dataset_metadata_path` 为数据集根目录下的相对路径，数据集的根目录会自动设置为元数据文件所在目录，无需再设置 `--dataset_base_path`。`--dataset_id` 与 `--dataset_base_path` 不能同时使用。
 
 ## 加载模型
 

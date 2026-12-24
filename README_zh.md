@@ -43,6 +43,8 @@
 
 - **2026年12月23日** 我们开源了 [Vidu-S3-Pose-to-Avatar](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Pose-to-Avatar)，基于 Vidu-S3 Avatar-Mini 的 pose-driven in-context control LoRA：用人体 pose 视频控制数字人生成，让首帧人像按 pose 运动，并由音频驱动口型。支持整段与流式推理，并提供低显存推理与 LoRA 训练。详见[模型卡片](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Pose-to-Avatar)和[示例代码](/examples/vidu_s3/model_inference/Vidu-S3-Pose-to-Avatar.py)。
 
+- **2026年12月22日** 我们更新了 Research Tutorial 部分的《从零开始训练一个文生图模型》，这篇技术文章可以帮助你以极低的成本训练一个 1B 的文生图模型，代码非常简洁易懂，高校和企业完全有能力复现这个模型的训练。请参考[文档](https://diffsynth-studio-doc.readthedocs.io/zh-cn/latest/Research_Tutorial/train_from_scratch.html)、[样例代码](/examples/train_from_scratch/)、[模型](https://modelscope.cn/models/DiffSynth-Studio/AAAImageModel)。
+
 - **2026年12月11日** 我们新增支持了 ACE-Music-V1-Flash，一个音乐生成模型。详情请参考[文档](/docs/zh/Model_Details/ACE-Music.md)和[示例代码](/examples/ace_music/)。
 
 - **2026年12月10日** Ideogram 4.6 开源，已支持文生图与图像编辑推理、低显存推理，以及 BF16、FP8、NF4 三种权重的全量训练和 LoRA 训练。详情请参考[文档](/docs/zh/Model_Details/Ideogram-4.6.md)和[示例代码](/examples/ideogram4_6/)。

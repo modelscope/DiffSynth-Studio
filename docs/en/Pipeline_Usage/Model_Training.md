@@ -27,7 +27,8 @@ Training scripts typically include the following parameters:
 
 * Dataset base configuration
     * `--dataset_base_path`: Root directory of the dataset.
-    * `--dataset_metadata_path`: Metadata file path of the dataset.
+    * `--dataset_metadata_path`: Metadata file path of the dataset. When using `--dataset_id`, this is a relative path inside the dataset.
+    * `--dataset_id`: Remote dataset ID on ModelScope or HuggingFace. When set, the dataset is downloaded automatically and `--dataset_base_path` cannot be used at the same time.
     * `--dataset_repeat`: Number of times the dataset is repeated in each epoch.
     * `--dataset_num_workers`: Number of processes for each Dataloader.
     * `--data_file_keys`: Field names that need to be loaded from metadata, usually image or video file paths, separated by `,`.
@@ -102,6 +103,20 @@ We have built sample datasets for your testing. To understand how the universal 
 > ```
 
 </details>
+
+### Downloading Datasets Directly from Remote Sources
+
+In addition to downloading the dataset manually and specifying the local path with `--dataset_base_path`, training scripts also support downloading and loading the dataset directly from ModelScope or HuggingFace via `--dataset_id`:
+
+```shell
+accelerate launch examples/z_image/model_training/train.py \
+  --dataset_id DiffSynth-Studio/diffsynth_example_dataset \
+  --dataset_metadata_path z_image/Z-Image/metadata.csv \
+  --dataset_repeat 50 \
+  ...
+```
+
+In this case, `--dataset_metadata_path` is a relative path inside the dataset root. The dataset root is automatically set to the directory containing the metadata file, so `--dataset_base_path` is not needed. `--dataset_id` and `--dataset_base_path` cannot be enabled at the same time.
 
 ## Loading Models
 
