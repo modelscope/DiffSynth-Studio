@@ -109,6 +109,36 @@ def add_dmd2_config(parser: argparse.ArgumentParser):
     parser.add_argument("--dmd2_feature_module_of_dit_for_gan", type=str, help="Module within lora_base_model to hook for GAN features.")
     return parser
 
+
+def add_opd_config(parser: argparse.ArgumentParser):
+    parser.add_argument("--opd_teacher_sigmas", type=str, default="", help="Sigmas of the teacher model.")
+    parser.add_argument("--opd_teacher_timesteps", type=str, default="", help="Timesteps of the teacher model.")
+    parser.add_argument("--opd_teacher_cfg", type=float, default=4.0, help="CFG scale of the teacher model.")
+    parser.add_argument("--opd_student_sigmas", type=str, default="", help="Sigmas of the student model.")
+    parser.add_argument("--opd_student_timesteps", type=str, default="", help="Timesteps of the student model.")
+    parser.add_argument("--opd_student_cfg", type=float, default=1.0, help="CFG scale of the student model.")
+    parser.add_argument("--opd_num_distill_steps", type=int, default=1, help="How many steps (in student trajectory) are selected for training.")
+    parser.add_argument("--opd_min_distill_idx", type=int, default=0, help="How many high-noise steps to ignore.")
+    parser.add_argument("--opd_align_at_sigma_zero", action="store_true", help="Align the model output at `sigma=0`.")
+    parser.add_argument("--opd_ema_decay", type=float, default=0.0, help="EMA decay for stable on-policy rollout and checkpoint export; 0 disables EMA.")
+    parser.add_argument("--opd_curriculum_steps", type=int, default=0, help="Optimizer steps using stage-1 schedule before switching to target schedule.")
+    parser.add_argument("--opd_stage1_sigmas", type=str, default="", help="Stage-1 student sigmas for curriculum schedule.")
+    parser.add_argument("--opd_stage1_timesteps", type=str, default="", help="Stage-1 student timesteps for curriculum schedule.")
+    parser.add_argument("--opd_loss_type", type=str, default="mse", choices=["mse", "huber"], help="Primary velocity distillation loss.")
+    parser.add_argument("--opd_huber_c", type=float, default=0.1, help="Pseudo-Huber transition constant c.")
+    parser.add_argument("--opd_fft_weight", type=float, default=0.0, help="Weight of 2D latent FFT high-frequency loss.")
+    parser.add_argument("--opd_edge_weight", type=float, default=0.0, help="Weight of 2D latent edge gradient loss.")
+    parser.add_argument("--opd_pixel_weight", type=float, default=0.0, help="Weight of final-step pixel-space local VAE patch supervision.")
+    parser.add_argument("--opd_pixel_patch_size", type=int, default=24, help="Latent spatial patch size for local VAE decoding.")
+    parser.add_argument("--opd_dmd_weight", type=float, default=0.0, help="Weight of single-backbone dual-LoRA reverse-KL (DMD) sharpening loss.")
+    parser.add_argument("--opd_dmd_warmup_steps", type=int, default=0, help="Initial fake-score warmup steps before updating student with DMD.")
+    parser.add_argument("--opd_dmd_fake_updates_per_student", type=int, default=1, help="Fake-score updates per student update when DMD is enabled.")
+    parser.add_argument("--opd_dmd_fake_learning_rate", type=float, default=None, help="Learning rate for fake-score LoRA; defaults to learning_rate.")
+    parser.add_argument("--opd_dmd_min_sigma", type=float, default=0.05, help="Minimum noise sigma for DMD distribution matching.")
+    parser.add_argument("--opd_dmd_max_sigma", type=float, default=0.90, help="Maximum noise sigma for DMD distribution matching.")
+    parser.add_argument("--opd_dmd_fake_rank", type=int, default=32, help="LoRA rank of the fake-score adapter.")
+    return parser
+
 def add_general_config(parser: argparse.ArgumentParser):
     parser = add_dataset_base_config(parser)
     parser = add_model_config(parser)
