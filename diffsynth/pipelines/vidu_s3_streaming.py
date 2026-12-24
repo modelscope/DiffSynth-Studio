@@ -198,14 +198,14 @@ class ViduS3StreamingUnit_PromptEmbedder(ViduS3AvatarUnit_PromptEmbedder):
 
 class ViduS3StreamingUnit_AudioEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("audio", "audio_tail", "fixed_silent_audio_embedding"),
+        super().__init__(input_params=("chunk_id", "audio", "audio_tail", "fixed_silent_audio_embedding"),
                          output_params=("audio_ref", "speech_cond", "audio_tail"),
                          onload_model_names=("audio_vae", "wav2vec"))
 
-    def process(self, pipe, audio, audio_tail, fixed_silent_audio_embedding):
+    def process(self, pipe, chunk_id, audio, audio_tail, fixed_silent_audio_embedding):
         if fixed_silent_audio_embedding is not None:
-            return {"audio_ref": fixed_silent_audio_embedding["dac"], "speech_cond": fixed_silent_audio_embedding["speech"],
-                    "audio_tail": audio_tail}
+            dac = fixed_silent_audio_embedding["dac_first" if chunk_id == 0 else "dac"]
+            return {"audio_ref": dac, "speech_cond": fixed_silent_audio_embedding["speech"], "audio_tail": audio_tail}
         pipe.load_models_to_device(self.onload_model_names)
         waveform, sample_rate = audio
         waveform = resample_waveform(waveform.float(), sample_rate, AUDIO_SAMPLE_RATE)
