@@ -65,12 +65,14 @@ class ViduS3AvatarStreamingPipeline(ViduS3AvatarPipeline):
         pipe.vram_management_enabled = pipe.check_vram_management_state()
         return pipe
 
-    def init(self, first_frame, height=512, width=512, seed=42, rand_device="cpu", use_refiner=True, kv_compress_config=None):
+    def init(self, first_frame, height=512, width=512, seed=42, rand_device="cpu", use_refiner=True, kv_compress_config=None,
+             fixed_prompt_embedding=None, fixed_silent_audio_embedding=None):
         self.clear()
         self.inputs_shared = {
             "first_frame": first_frame, "height": height, "width": width,
             "seed": seed, "rand_device": rand_device,
             "use_refiner": use_refiner, "kv_compress_config": kv_compress_config,
+            "fixed_prompt_embedding": fixed_prompt_embedding, "fixed_silent_audio_embedding": fixed_silent_audio_embedding,
             "chunk_id": 0, "audio_tail": None, "last_frame": None, "last_lr_frame": None,
             # ShapeChecker and InputImageEmbedder are shared with the offline pipeline, which requires a duration.
             "duration": 1, "references": None, "reference_time_ranges": None,
@@ -83,6 +85,7 @@ class ViduS3AvatarStreamingPipeline(ViduS3AvatarPipeline):
         self.dit.kv_compressor = build_kv_compressor(kv_compress_config, self.parallel_config)
         self.load_models_to_device(self.in_iteration_models)
         self.dit.precompute(self.scheduler.sigmas.flip(0), self.device, self.torch_dtype)
+        self.vae.model.encoder.compile(dynamic=False)
 
     def clear(self):
         self.inputs_shared = {}
@@ -94,7 +97,7 @@ class ViduS3AvatarStreamingPipeline(ViduS3AvatarPipeline):
             self.light_vae.decode_streaming_finish()
 
     @torch.no_grad()
-    def __call__(self, prompt, audio, audio_sample_rate=AUDIO_SAMPLE_RATE, references=None, context_video=None):
+    def __call__(self, prompt=None, audio=None, audio_sample_rate=AUDIO_SAMPLE_RATE, references=None, context_video=None):
         self.inputs_shared.update(prompt=prompt, audio=(audio, audio_sample_rate), references=references, context_video=context_video)
         for unit in self.units:
             self.inputs_shared, _, _ = self.unit_runner(unit, self, self.inputs_shared, {}, {})
@@ -167,9 +170,12 @@ class ViduS3StreamingUnit_NoiseState(PipelineUnit):
 
 class ViduS3StreamingUnit_HeadAudioEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=(), output_params=("head_dac", "head_speech"), onload_model_names=("audio_vae", "wav2vec"))
+        super().__init__(input_params=("fixed_silent_audio_embedding",), output_params=("head_dac", "head_speech"),
+                         onload_model_names=("audio_vae", "wav2vec"))
 
-    def process(self, pipe):
+    def process(self, pipe, fixed_silent_audio_embedding):
+        if fixed_silent_audio_embedding is not None:
+            return {"head_dac": fixed_silent_audio_embedding["head_dac"], "head_speech": fixed_silent_audio_embedding["head_speech"]}
         pipe.load_models_to_device(self.onload_model_names)
         silence = torch.zeros(1, 2, round(AUDIO_SAMPLE_RATE * HEAD_SECONDS))
         return {"head_dac": pipe.audio_vae.encode(silence).to(pipe.device, pipe.torch_dtype),
@@ -179,21 +185,27 @@ class ViduS3StreamingUnit_HeadAudioEmbedder(PipelineUnit):
 class ViduS3StreamingUnit_PromptEmbedder(ViduS3AvatarUnit_PromptEmbedder):
     def __init__(self):
         super().__init__()
-        self.input_params = ("prompt",)
+        self.input_params = ("prompt", "fixed_prompt_embedding")
 
-    def process(self, pipe, prompt):
-        if prompt not in pipe.prompt_cache:
-            pipe.load_models_to_device(self.onload_model_names)
-            pipe.prompt_cache[prompt] = self.encode_prompt(pipe, prompt)
-        return {"captions": [{"start": 0, "hidden": pipe.prompt_cache[prompt]}]}
+    def process(self, pipe, prompt, fixed_prompt_embedding):
+        if fixed_prompt_embedding is None:
+            if prompt not in pipe.prompt_cache:
+                pipe.load_models_to_device(self.onload_model_names)
+                pipe.prompt_cache[prompt] = self.encode_prompt(pipe, prompt)
+            fixed_prompt_embedding = pipe.prompt_cache[prompt]
+        return {"captions": [{"start": 0, "hidden": fixed_prompt_embedding}]}
 
 
 class ViduS3StreamingUnit_AudioEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("audio", "audio_tail"), output_params=("audio_ref", "speech_cond", "audio_tail"),
+        super().__init__(input_params=("audio", "audio_tail", "fixed_silent_audio_embedding"),
+                         output_params=("audio_ref", "speech_cond", "audio_tail"),
                          onload_model_names=("audio_vae", "wav2vec"))
 
-    def process(self, pipe, audio, audio_tail):
+    def process(self, pipe, audio, audio_tail, fixed_silent_audio_embedding):
+        if fixed_silent_audio_embedding is not None:
+            return {"audio_ref": fixed_silent_audio_embedding["dac"], "speech_cond": fixed_silent_audio_embedding["speech"],
+                    "audio_tail": audio_tail}
         pipe.load_models_to_device(self.onload_model_names)
         waveform, sample_rate = audio
         waveform = resample_waveform(waveform.float(), sample_rate, AUDIO_SAMPLE_RATE)
