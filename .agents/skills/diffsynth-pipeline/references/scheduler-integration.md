@@ -21,15 +21,13 @@
     └── 在 FlowMatchScheduler 中新增方法，按该采样器逻辑实现 set_timesteps_{series}
 ```
 
-**调度策略默认统一在 `FlowMatchScheduler` 中实现**，通过 template 分发，不新建 Scheduler 类。仅当调度逻辑无法用 `set_timesteps_*` 表达时才继承 `FlowMatchScheduler`（上游仅有一例：`HiDreamO1FlashScheduler`）。
+**调度策略默认统一在 `FlowMatchScheduler` 中实现**，通过 template 分发，不新建 Scheduler 类。仅当调度逻辑无法用 `set_timesteps_*` 表达时才继承 `FlowMatchScheduler`（上游有 `HiDreamO1FlashScheduler` 等先例，以 `flow_match.py` 为准）。
 
 ### 已注册 template
 
-`FlowMatchScheduler.__init__` 的 `template` 参数当前接受以下值（`diffsynth/diffusion/flow_match.py`）：
+`FlowMatchScheduler.__init__` 的 `template` 参数接受 `diffsynth/diffusion/flow_match.py` 中 `set_timesteps_fn` 字典注册的名称（`FLUX.1`、`Wan`、`Qwen-Image` 等）。
 
-`FLUX.1`、`Wan`、`Qwen-Image`、`FLUX.2`、`Z-Image`、`LTX-2`、`Qwen-Image-Lightning`、`ERNIE-Image`、`ACE-Step`、`HiDream-O1-Image`、`Ideogram4`、`Krea-2`、`Boogu`、`MiniMax-H3`、`MiniMax-Music3`、`LingBot-Video`
-
-**接入前先读一遍 `flow_match.py` 的注册字典**，确认是否已有可复用的 template——该列表随上游新模型接入持续增长。传入未注册的名称会静默回退到 `set_timesteps_flux`。
+**接入前先读一遍 `flow_match.py` 的注册字典**，确认是否已有可复用的 template——注册模板随上游新模型接入持续增长，以注册字典为准，不要依赖硬编码清单。传入未注册的名称会静默回退到 `set_timesteps_flux`。
 
 ---
 

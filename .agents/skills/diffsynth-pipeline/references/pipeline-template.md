@@ -223,7 +223,7 @@ ShapeChecker → PromptEmbedder → NoiseInitializer → InputEmbedder → [功�
 
 **不要将编辑功能的输入混入 `InputImageEmbedder`**。每个编辑功能应有自己的 Embedder，命名格式为 `{FeatureName}Embedder`。
 
-- **参考实际 Pipeline**：`z_image.py`（689 行，8 个 Unit）、`qwen_image.py`（818 行，10 个 Unit）
+- **参考实际 Pipeline**：`z_image.py`、`qwen_image.py`
 
 ## 不可违背的设计原则
 
