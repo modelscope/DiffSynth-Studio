@@ -123,6 +123,89 @@ version upgrade 时，任何对现有模型文件的修改都必须保证：
 
 **在 DiffSynth-Studio 根目录下运行。** 所有涉及 diffsynth 的验证代码（测试脚本、import、ModelConfig 解析等）都必须在 `{diffsynth_root}` 下执行，确保能正确 import `diffsynth` 模块。
 
+## dtype 与 device 约定
+
+### 硬约束：由输入侧决定
+
+**任何地方的代码都不应访问 `weight.dtype` 或 `weight.device`。** 计算流的精度转换和 device 由输入侧决定，从 pipeline 的 model_fn 调用开始一路传递到模型结束。
+
+原因：
+- VRAM 管理下权重平时处于 offload 状态（CPU/disk/preparing dtype），`weight.dtype/device` 反映的是存储状态而非计算状态
+- 量化框架下打包权重的 dtype 是存储格式（uint8/fp8 等），不是计算精度
+- 读权重属性决定精度/device 会与低显存管理和量化框架冲突
+
+**参考范式：moss-image**（`pipelines/moss_image.py` + `models/moss_image_dit.py`）：
+- pipeline：`__call__` 把 latents 置于 `self.torch_dtype`、timestep fp32 on `self.device`；Unit 把输入搬到 `pipe.device`
+- model_fn：直接把输入传给 dit，不读任何权重属性
+- DiT forward：一切从 `hidden_states` 推导——
+
+```python
+# 新建张量：device/dtype 取自输入激活
+mask = torch.ones(encoder_hidden_states.shape[:2], dtype=torch.bool, device=hidden_states.device)
+times = torch.as_tensor(timestep, device=hidden_states.device, dtype=torch.float32)
+rope = self.rope(height, width, seq_len, hidden_states.device).to(video.dtype)
+# fp32 计算岛：显式 .float()，之后还原输入 dtype
+time = self.time_embedding(embedding.to(hidden_states.dtype)).float()
+mod = self.shared_block_modulation(time.to(hidden_states.dtype))
+```
+
+- 内部模块：`dtype = x.dtype`，激活 `.to(dtype)`，全程不碰权重属性
+
+**目标库代码改写**：原库中读 `weight.dtype/device` 的代码（常见于 timestep embedding、rope 构建、mask 创建）接入时必须改写为输入驱动。现存旧代码中的此类写法不作为新接入的参照。
+
+### 原生 dtype 保持（fp32 模块）
+
+有些张量需全程保持 checkpoint 原生 dtype（bf16 模型中的 fp32 模块：上采样器、路由偏置、embedding 表等；量化层的打包权重与 scale）。框架通过三层机制保证（权威文档：`docs/*/API_Reference/core/vram.md` 的「DtypeGuardMixin」与「原生 dtype 保持」）：
+
+1. **加载**：`model_configs.py` 条目声明 `"load_checkpoint_dtype": True`（见 Step 7）；预量化 checkpoint 默认按原 dtype 加载
+2. **VRAM 搬运**：Fast wrapper 对受保护张量按自身 dtype 分配/拷贝
+3. **模块转换**：`DtypeGuardMixin` 把受保护张量的 `.to()`/`.half()` 等改写为仅 device 搬运
+
+**DtypeGuardMixin 用法**（`diffsynth.core.vram.DtypeGuardMixin`）：
+
+```python
+from diffsynth.core.vram import DtypeGuardMixin
+
+# 单张量保护（路由偏置 / fp32 buffer）
+class Router(DtypeGuardMixin, nn.Module):
+    @property
+    def dtype_guarded_tensor_names(self):
+        return ("expert_bias",)
+
+# 整模块保护（fp32 上采样器）：返回全部 parameter/buffer 名
+class LatentUpscaler(DtypeGuardMixin, nn.Module):
+    @property
+    def dtype_guarded_tensor_names(self):
+        return tuple(name for name, _ in self.named_parameters()) + tuple(name for name, _ in self.named_buffers())
+```
+
+要点：
+- mixin 必须放在 `nn.Module` 基类**之前**
+- 必须以 property 实现（基类原型抛 NotImplementedError）；支持点路径（如 `"res_blocks.0.conv1.weight"`）
+- 受保护集合每次 `_apply` 时计算，`load_state_dict(assign=True)` 替换张量后依然正确
+
+**边界约定**（fp32 模块 forward）：保存调用方 dtype → 显式 `x = x.to(torch.float32)` → fp32 计算 → `out.to(dtype)` 还原。参考 `models/vidu_s3_refiner.py` 的 `LatentUpscaler.forward`：
+
+```python
+def forward(self, x):
+    dtype = x.dtype
+    x = x.to(torch.float32)
+    ...  # fp32 计算
+    return out.to(dtype)
+```
+
+**局部 fp32 提升**：数值敏感算子可在 forward 内局部升 fp32 再还原，如 `models/vidu_s3_dit.py` 的 SwiGLU：
+
+```python
+return self.linear_fc2((F.silu(gate.float()) * up.float()).to(x.dtype))
+```
+
+**参考实现**：`models/vidu_s3_refiner.py`（LatentUpscaler）、`models/vidu_s3_dit.py`（CaptionEmbedding）、`models/vidu_s3_moe_dit.py`（Router）、`models/vidu_s3_quant.py`、`models/ideogram4_dit.py`、`models/minimax_h3_dit_vdn_fp8.py`（量化打包权重 + fp32 scale）。
+
+### 与一致性验证的相容性
+
+输入侧改写不豁免一致性验证（Step 8）：测试 harness 在「相同权重 + 相同输入、两边同一 dtype」下对比，此时输入 dtype == 权重 dtype，改写数值中性，`allclose(atol=1e-5)` 标准不降级。改写必须保留目标库的精度拓扑（fp32 计算岛用显式 `.float()` + 还原复现，不能用 x.dtype 一刀切）；逐 Unit/forward 的 allclose 正是改写正确性的判据。混合 dtype checkpoint 验证时两边按 checkpoint 原生 dtype 加载。
+
 ## DiffSynth 模型接入架构
 
 DiffSynth 的模型系统由三个部分组成：
@@ -387,6 +470,7 @@ Step 2: 组件的代码来源是什么？
 - 只做必要的改动，版本升级时如果模型结构不变，只需注册新 hash + extra_kwargs
 - 向后兼容是前提，任何修改都不能改变已有模型的 `forward` 逻辑和输出
 - 不要添加代码来源相关的注释（如 "copied from xxx"），只保留必要的代码解释注释
+- 目标库有 fp32/原生 dtype 需求、或读 `weight.dtype/device` 的代码时，按「dtype 与 device 约定」节处理（输入侧改写 + DtypeGuardMixin 保护）
 
 **DiT 必须声明 `_repeated_blocks`**：在 DiT 类体第一行声明 `_repeated_blocks = ["{RepeatedBlockClass}"]`，值是重复 transformer block 的**类名字符串**（不是属性名，也不是模块路径），有多种重复 block 时全部列出。`torch.compile` 用它做 regional 编译；缺失则退化为整模编译。
 
@@ -507,6 +591,7 @@ cat ${EXEC_LOG_DIR}/outputs/target_model_init.txt
     "model_class": "diffsynth.models.{series}_{component}.{ClassName}",
     "extra_kwargs": {...},                      # 可选，用于区分同架构不同参数
     "state_dict_converter": "diffsynth.utils.state_dict_converters.{series}_{component}.{ConverterName}",  # 可选
+    "load_checkpoint_dtype": True,              # 可选，加载保持 checkpoint 原生 dtype（bf16 模型中的 fp32 模块等，见「dtype 与 device 约定」）
 }
 ```
 
@@ -694,6 +779,8 @@ model_hash = hash_model_file(model_config.path)
 - converter 映射错误（如 key 对应错）
 - 输入准备不一致（如 random seed 不同）
 - 权重加载问题（如部分参数未加载）
+
+**输入侧 dtype/device 改写不豁免本验证**：harness 两边同一 dtype 时改写数值中性，验证标准不降级；详见「dtype 与 device 约定 → 与一致性验证的相容性」。
 
 **通过 `ModelConfig` + `ModelPool` 验证的完整链路**：
 1. `ModelConfig(model_id=..., origin_file_pattern=...)` → 解析模型文件路径（支持多分片）

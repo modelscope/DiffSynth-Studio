@@ -186,6 +186,8 @@ def model_fn_{series}(
     return output
 ```
 
+**dtype/device 约定**：model_fn 的输入已由 `__call__`/Unit 置于 `pipe.torch_dtype`/`pipe.device`——Unit 负责输入搬运（`.to(pipe.device)`）与预处理（`.to(device=pipe.device, dtype=pipe.torch_dtype)`）；model_fn 与模型不得读 `weight.dtype`/`weight.device`。输出 dtype 跟随目标库（是否升 fp32 由目标库数值行为决定，以一致性验证为准）。详见 diffsynth-model-code 的「dtype 与 device 约定」。
+
 ## PipelineUnit 设计原则
 
 - **每个 Unit 只做一件事**：shape 检查、prompt 编码、noise 初始化、ControlNet 输入处理等

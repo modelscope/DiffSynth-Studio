@@ -166,6 +166,7 @@
 - 权重 key 模式：`{prefix}.layers.{i}.weight` 示例
 - 特殊依赖：flash-attn / xformers / 等
 - 与 DiffSynth 已有组件的差异：...（version_upgrade 时填写）
+- **原生 dtype 需求**（如有）：必须保持 fp32/checkpoint 原生 dtype 的参数/模块（上采样器、路由偏置、embedding 表、量化 scale、audio VAE 等）；整组件需 fp32 计算（`computation_dtype`）还是局部保护（DtypeGuardMixin）；目标库中读 `weight.dtype`/`weight.device` 的位置与改写计划
 - **外部依赖处理**（如适用）：
   - diffusers 组件：源文件路径 → 目标文件路径，需要修改的点
   - transformers 组件：包装类实现要点，config 构建方式

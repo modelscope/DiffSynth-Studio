@@ -605,6 +605,12 @@ examples/ernie_image/model_inference/ERNIE-Image-I2I.py
 
 **每个新增脚本文件末尾必须有单独的一个空行**（即文件以单个换行符结尾）。这是基本的格式要求：缺少结尾换行、或结尾有多个连续空行，都不符合格式要求。
 
+### 规则 20：审查 weight.dtype / weight.device 访问（审查项）
+
+审查新增代码时，**列出所有访问 `weight.dtype` / `weight.device`（如 `self.proj.weight.dtype`）的位置**。计算流的 dtype/device 应由输入侧决定（从 pipeline 的 model_fn 一路传到模型末端），读权重属性会拿到 VRAM offload/量化存储态而非计算态，与低显存管理和量化框架冲突（详见 diffsynth-model-code 的「dtype 与 device 约定」）。
+
+本规则为**审查项**：只列出并提示，不在 style 阶段强制改写；改写由模型接入阶段（diffsynth-model-code）负责。
+
 ---
 
 ## 常见反模式

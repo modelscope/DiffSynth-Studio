@@ -248,6 +248,8 @@ ln -sfn ${EXEC_LOG_DIR} packages/${MODEL_NAME}/.sisyphus/execution-logs/latest
 - `forward` 签名
 - 特殊依赖（如 flash-attn、xformers）
 - 权重 key 模式（打印 `model.state_dict().keys()` 的前几条）
+- 原生 dtype 需求：必须保持 fp32/checkpoint 原生 dtype 的参数与模块（上采样器/refiner、路由偏置、embedding/调制表、量化 scale、audio VAE、目标库中显式 fp32 计算的代码等）
+- 读 `weight.dtype`/`weight.device` 的位置：标记并列入接入改写清单（计算流 dtype/device 应由输入侧决定，见 diffsynth-model-code 的「dtype 与 device 约定」）
 
 **同时判断**：与 DiffSynth 已有组件的差异（version_upgrade 时关键）。
 
@@ -306,7 +308,7 @@ ln -sfn ${EXEC_LOG_DIR} packages/${MODEL_NAME}/.sisyphus/execution-logs/latest
 
 **参考实现**：
 - **Transformers 接入**：`diffsynth/models/qwen_image_text_encoder.py` — 在 `__init__` 中 import transformers，手动构建 config，包装为 torch.nn.Module
-- **Diffusers 重构**：`diffsynth/models/flux2_vae.py` — 从 diffusers 源码重构为独立实现，保留 Apache 2.0 许可证头（但不添加代码来源注释如 "copied from"）
+- **Diffusers 重构**：`diffsynth/models/flux2_vae.py` — 从 diffusers 源码重构为独立实现（不添加代码来源注释如 "copied from"）
 
 **2c. 分析推理入口 / 功能规划**
 

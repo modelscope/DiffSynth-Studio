@@ -70,6 +70,8 @@ Pipeline.from_pretrained(model_configs=[ModelConfig(..., **vram_config)], vram_l
 
 **运行时**：Pipeline 的 `load_models_to_device()` 在推理过程中调用组件的 `offload()` / `onload()` 方法控制组件级切换；`AutoWrappedModule` / `AutoWrappedLinear` 的 `forward()` 中根据 `vram_limit` 动态检查显存，决定是否需要 `preparing()`（从 offload 位置加载到 computation 位置）。
 
+**计算流 dtype/device 由输入侧决定**：权重平时处于 offload 状态（CPU/disk/preparing dtype），量化权重的 dtype 还是打包存储格式——模型代码若读 `weight.dtype`/`weight.device` 会拿到存储态而非计算态。因此计算流的精度与 device 必须由输入张量决定，从 model_fn 一路传到模型末端（详见 diffsynth-model-code 的「dtype 与 device 约定」）。需整组件 fp32 计算时（如 audio VAE），该组件的 ModelConfig 单独设 `computation_dtype=torch.float32`（参考 `examples/magi2/model_inference/MAGI-2-preview.py`）。
+
 ### 默认 vram_config
 
 **非量化模型默认使用以下 vram_config**（CPU offload bf16 + EntroPack int8 量化）：

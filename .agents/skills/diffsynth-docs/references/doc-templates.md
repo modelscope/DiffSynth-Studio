@@ -52,7 +52,8 @@
 * 通用训练参数
     * 数据集基础配置
         * `--dataset_base_path`: 数据集的根目录。
-        * `--dataset_metadata_path`: 数据集的元数据文件路径。
+        * `--dataset_metadata_path`: 数据集的元数据文件路径。使用 `--dataset_id` 时，此参数为数据集内的相对路径。
+        * `--dataset_id`: 远端数据集 ID（ModelScope 或 HuggingFace）。设置后将自动下载数据集，不能再与 `--dataset_base_path` 同时使用。
         * `--dataset_repeat`: 每个 epoch 中数据集重复的次数。
         * `--dataset_num_workers`: 每个 Dataloader 的进程数量。
         * `--data_file_keys`: 元数据中需要加载的字段名称，通常是图像或视频文件的路径，以 `,` 分隔。
@@ -88,6 +89,7 @@
         * `--height`: 图像/视频的高度。留空启用动态分辨率。
         * `--width`: 图像/视频的宽度。留空启用动态分辨率。
         * `--max_pixels`: 最大像素面积，动态分辨率时大于此值的图片会被缩小。
+        * `--min_pixels`: 最小像素面积，动态分辨率时小于此值的图片会保持宽高比放大。
         * `--num_frames`: 视频的帧数（仅视频生成模型）。
 * {Model-Name} 专有参数
     * `--tokenizer_path`: {说明}
@@ -149,7 +151,8 @@ Models in the {model_name} series are trained uniformly via `examples/{model}/mo
 * General Training Parameters
     * Dataset Configuration
         * `--dataset_base_path`: Root directory of the dataset.
-        * `--dataset_metadata_path`: Path to the dataset metadata file.
+        * `--dataset_metadata_path`: Path to the dataset metadata file. When using `--dataset_id`, this is a relative path inside the dataset.
+        * `--dataset_id`: Remote dataset ID (ModelScope or HuggingFace). When set, the dataset is downloaded automatically; cannot be used together with `--dataset_base_path`.
         * `--dataset_repeat`: Number of dataset repeats per epoch.
         * `--dataset_num_workers`: Number of processes per DataLoader.
         * `--data_file_keys`: Field names to load from metadata, typically paths to image or video files, separated by `,`.
@@ -185,6 +188,7 @@ Models in the {model_name} series are trained uniformly via `examples/{model}/mo
         * `--height`: Height of the image/video. Leave empty to enable dynamic resolution.
         * `--width`: Width of the image/video. Leave empty to enable dynamic resolution.
         * `--max_pixels`: Maximum pixel area, images larger than this will be scaled down during dynamic resolution.
+        * `--min_pixels`: Minimum pixel area, images smaller than this will be upscaled with the aspect ratio preserved during dynamic resolution.
         * `--num_frames`: Number of frames for video (video generation models only).
 * {Model-Name} Specific Parameters
     * `--tokenizer_path`: {description}
