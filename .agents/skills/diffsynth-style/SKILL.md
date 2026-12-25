@@ -22,8 +22,7 @@ description: >
 | Pipeline 文件 | `diffsynth/pipelines/{series}.py` | 新建或修改 pipeline 后 |
 | 模型文件 | `diffsynth/models/{component}.py` | 新建或修改模型组件后 |
 | Model Config | `diffsynth/configs/model_configs.py` | 新增模型注册项后 |
-| 训练/推理脚本 | `diffsynth/training/` 或 `examples/` 下的 `.py` | 新建脚本后 |
-| 训练脚本（.sh）| `examples/{series}/model_training/` 下的 `.sh` | 新建或修改训练脚本后 |
+| 训练/推理脚本（.py/.sh） | `examples/{series}/` 各子目录（推理、低显存推理、训练、验证等）下的脚本 | 新建或修改脚本后 |
 
 ## 风格原则
 
@@ -601,6 +600,10 @@ examples/ernie_image/model_inference/ERNIE-Image-I2I.py
 1. 文件名与 `model_id` 的最后一部分（模型名称）完全对齐，包括大小写
 2. 单一功能不加 `-T2I` 等后缀，多功能才加
 3. 文档中的 code 链接必须与实际文件名严格一致
+
+### 规则 19：文件末尾保留单独一个空行
+
+**每个新增脚本文件末尾必须有单独的一个空行**（即文件以单个换行符结尾）。这是基本的格式要求：缺少结尾换行、或结尾有多个连续空行，都不符合格式要求。
 
 ---
 
