@@ -309,7 +309,7 @@ self.task_to_loss = {
 | `LoadImage(convert_RGB=False, convert_RGBA=True)` | 加载图像保留 Alpha 通道 | 多层图像场景 |
 | `LoadVideo(num_frames, time_division_factor, time_division_remainder, ...)` | 加载视频 | 与 `main_data_operator` 中参数一致 |
 | `LoadAudioWithTorchaudio(...)` | 加载音频 | T2AV 场景 |
-| `ImageCropAndResize(height, width, max_pixels, h_div, w_div)` | 图像裁剪缩放 | 确保尺寸可被模型整除 |
+| `ImageCropAndResize(height, width, max_pixels, min_pixels, h_div, w_div)` | 图像裁剪缩放 | 确保尺寸可被模型整除；`min_pixels` 在 `max_pixels` 之后、两个整除因子之前 |
 | `RouteByType(operator_map=[...])` | 按数据类型路由 | JSON 数组 vs 单路径 |
 | `SequencialProcess(operator)` | 对列表中每个元素应用算子 | 多图输入场景 |
 
@@ -325,9 +325,9 @@ from diffsynth.core.data.operators import ToAbsolutePath, LoadImage, ImageCropAn
 special_operator_map={
     "image": RouteByType(operator_map=[
         # 单个路径字符串 → 直接加载为 RGB 图像
-        (str, ToAbsolutePath(args.dataset_base_path) >> LoadImage() >> ImageCropAndResize(args.height, args.width, args.max_pixels, 16, 16)),
+        (str, ToAbsolutePath(args.dataset_base_path) >> LoadImage() >> ImageCropAndResize(args.height, args.width, args.max_pixels, args.min_pixels, 16, 16)),
         # JSON 数组（list） → 对每个元素分别加载（保留 RGBA），再逐一处理
-        (list, SequencialProcess(ToAbsolutePath(args.dataset_base_path) >> LoadImage(convert_RGB=False, convert_RGBA=True) >> ImageCropAndResize(args.height, args.width, args.max_pixels, 16, 16))),
+        (list, SequencialProcess(ToAbsolutePath(args.dataset_base_path) >> LoadImage(convert_RGB=False, convert_RGBA=True) >> ImageCropAndResize(args.height, args.width, args.max_pixels, args.min_pixels, 16, 16))),
     ]),
 }
 ```
@@ -346,11 +346,11 @@ dataset = UnifiedDataset(
     main_data_operator=UnifiedDataset.default_image_operator(...),
     special_operator_map={
         # 基础 T2I：image 直接处理
-        "image": ToAbsolutePath(args.dataset_base_path) >> LoadImage() >> ImageCropAndResize(args.height, args.width, args.max_pixels, 16, 16),
+        "image": ToAbsolutePath(args.dataset_base_path) >> LoadImage() >> ImageCropAndResize(args.height, args.width, args.max_pixels, args.min_pixels, 16, 16),
         # 图像编辑：edit_image 与 image 处理方式相同
-        "edit_image": ToAbsolutePath(args.dataset_base_path) >> LoadImage() >> ImageCropAndResize(args.height, args.width, args.max_pixels, 16, 16),
+        "edit_image": ToAbsolutePath(args.dataset_base_path) >> LoadImage() >> ImageCropAndResize(args.height, args.width, args.max_pixels, args.min_pixels, 16, 16),
         # 多层图像：layer_input_image 需要 RGBA
-        "layer_input_image": ToAbsolutePath(args.dataset_base_path) >> LoadImage(convert_RGB=False, convert_RGBA=True) >> ImageCropAndResize(args.height, args.width, args.max_pixels, 16, 16),
+        "layer_input_image": ToAbsolutePath(args.dataset_base_path) >> LoadImage(convert_RGB=False, convert_RGBA=True) >> ImageCropAndResize(args.height, args.width, args.max_pixels, args.min_pixels, 16, 16),
     },
 )
 ```
@@ -387,7 +387,7 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 class {SeriesName}TrainingModule(DiffusionTrainingModule):
     def __init__(
         self,
-        model_paths=None, model_id_with_origin_paths=None,
+        model_paths=None, model_id_with_origin_paths=None, extra_model_config_file=None,
         tokenizer_path=None,
         trainable_models=None,
         lora_base_model=None, lora_target_modules="", lora_rank=32, lora_checkpoint=None,
@@ -406,7 +406,7 @@ class {SeriesName}TrainingModule(DiffusionTrainingModule):
     ):
         super().__init__()
         # ===== 解析模型配置（固定写法） =====
-        model_configs = self.parse_model_configs(model_paths, model_id_with_origin_paths, fp8_models=fp8_models, offload_models=offload_models, quant_options=quant_options, device=device)
+        model_configs = self.parse_model_configs(model_paths, model_id_with_origin_paths, extra_model_config_file=extra_model_config_file, fp8_models=fp8_models, offload_models=offload_models, quant_options=quant_options, device=device)
         # ===== Tokenizer 配置 =====
         # ⚠️ 需调整：default_value 中的 model_id 和 origin_file_pattern 为实际 tokenizer 路径
         tokenizer_config = self.parse_path_or_model_id(tokenizer_path, default_value=ModelConfig(model_id="model-owner/Model-Name", origin_file_pattern="tokenizer/"))
@@ -492,6 +492,8 @@ if __name__ == "__main__":
         gradient_accumulation_steps=args.gradient_accumulation_steps,
         kwargs_handlers=[accelerate.DistributedDataParallelKwargs(find_unused_parameters=args.find_unused_parameters)],
     )
+    # ===== 数据集下载（固定写法） =====
+    args.dataset_base_path, args.dataset_metadata_path = UnifiedDataset.download_if_necessary(args.dataset_base_path, args.dataset_metadata_path, args.dataset_id)
     # ===== 数据集定义 =====
     # division_factor 必须与 pipeline.py 中的声明一致
     # ⚠️ 需调整：height_division_factor / width_division_factor
@@ -504,6 +506,7 @@ if __name__ == "__main__":
         main_data_operator=UnifiedDataset.default_image_operator(
             base_path=args.dataset_base_path,
             max_pixels=args.max_pixels,
+            min_pixels=args.min_pixels,
             height=args.height,
             width=args.width,
             height_division_factor=16,
@@ -513,8 +516,8 @@ if __name__ == "__main__":
             # ⚠️ 需调整：列名与 metadata.csv 一致
             # 如果列可能是 JSON 数组（多图输入），使用 RouteByType 按类型路由
             "image": RouteByType(operator_map=[
-                (str, ToAbsolutePath(args.dataset_base_path) >> LoadImage() >> ImageCropAndResize(args.height, args.width, args.max_pixels, 16, 16)),
-                (list, SequencialProcess(ToAbsolutePath(args.dataset_base_path) >> LoadImage(convert_RGB=False, convert_RGBA=True) >> ImageCropAndResize(args.height, args.width, args.max_pixels, 16, 16))),
+                (str, ToAbsolutePath(args.dataset_base_path) >> LoadImage() >> ImageCropAndResize(args.height, args.width, args.max_pixels, args.min_pixels, 16, 16)),
+                (list, SequencialProcess(ToAbsolutePath(args.dataset_base_path) >> LoadImage(convert_RGB=False, convert_RGBA=True) >> ImageCropAndResize(args.height, args.width, args.max_pixels, args.min_pixels, 16, 16))),
             ]),
         },
     )
@@ -523,6 +526,7 @@ if __name__ == "__main__":
     model = {SeriesName}TrainingModule(
         model_paths=args.model_paths,
         model_id_with_origin_paths=args.model_id_with_origin_paths,
+        extra_model_config_file=args.extra_model_config_file,
         tokenizer_path=args.tokenizer_path,
         trainable_models=args.trainable_models,
         lora_base_model=args.lora_base_model,
@@ -579,7 +583,7 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 class {SeriesName}TrainingModule(DiffusionTrainingModule):
     def __init__(
         self,
-        model_paths=None, model_id_with_origin_paths=None,
+        model_paths=None, model_id_with_origin_paths=None, extra_model_config_file=None,
         tokenizer_path=None,
         trainable_models=None,
         lora_base_model=None, lora_target_modules="", lora_rank=32, lora_checkpoint=None,
@@ -598,7 +602,7 @@ class {SeriesName}TrainingModule(DiffusionTrainingModule):
     ):
         super().__init__()
         # ===== 解析模型配置（固定写法） =====
-        model_configs = self.parse_model_configs(model_paths, model_id_with_origin_paths, fp8_models=fp8_models, offload_models=offload_models, quant_options=quant_options, device=device)
+        model_configs = self.parse_model_configs(model_paths, model_id_with_origin_paths, extra_model_config_file=extra_model_config_file, fp8_models=fp8_models, offload_models=offload_models, quant_options=quant_options, device=device)
         # ===== Tokenizer 配置 =====
         # ⚠️ 需调整：default_value 为实际 tokenizer 路径
         tokenizer_config = self.parse_path_or_model_id(tokenizer_path, default_value=ModelConfig(model_id="model-owner/Model-Name", origin_file_pattern="tokenizer/"))
@@ -686,11 +690,14 @@ if __name__ == "__main__":
         gradient_accumulation_steps=args.gradient_accumulation_steps,
         kwargs_handlers=[accelerate.DistributedDataParallelKwargs(find_unused_parameters=args.find_unused_parameters)],
     )
+    # ===== 数据集下载（固定写法） =====
+    args.dataset_base_path, args.dataset_metadata_path = UnifiedDataset.download_if_necessary(args.dataset_base_path, args.dataset_metadata_path, args.dataset_id)
     # ===== 视频数据加载器 =====
     # ⚠️ 需调整：所有 division_factor 值必须与 pipeline.py 中一致
     video_processor = UnifiedDataset.default_video_operator(
         base_path=args.dataset_base_path,
         max_pixels=args.max_pixels,
+        min_pixels=args.min_pixels,
         height=args.height,
         width=args.width,
         height_division_factor=32,
@@ -718,6 +725,7 @@ if __name__ == "__main__":
     model = {SeriesName}TrainingModule(
         model_paths=args.model_paths,
         model_id_with_origin_paths=args.model_id_with_origin_paths,
+        extra_model_config_file=args.extra_model_config_file,
         tokenizer_path=args.tokenizer_path,
         trainable_models=args.trainable_models,
         lora_base_model=args.lora_base_model,

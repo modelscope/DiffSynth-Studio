@@ -37,7 +37,7 @@ description: >
 本 skill 假设以下条件已满足：
 1. `diffsynth-pipeline` 已完成，标准推理脚本存在于 `examples/{series}/model_inference/`
 2. Pipeline 的 `from_pretrained` 已支持 `vram_limit` 参数
-3. 模型组件的 `ModelConfig` 可接受 vram_config 的 8 个键值对
+3. 模型组件的 `ModelConfig` 可接受 vram_config 的 8 个基础键值对（及可选 `quantize` 键）
 
 ## VRAM 管理完整接入流程
 
@@ -70,9 +70,35 @@ Pipeline.from_pretrained(model_configs=[ModelConfig(..., **vram_config)], vram_l
 
 **运行时**：Pipeline 的 `load_models_to_device()` 在推理过程中调用组件的 `offload()` / `onload()` 方法控制组件级切换；`AutoWrappedModule` / `AutoWrappedLinear` 的 `forward()` 中根据 `vram_limit` 动态检查显存，决定是否需要 `preparing()`（从 offload 位置加载到 computation 位置）。
 
+**计算流 dtype/device 由输入侧决定**：权重平时处于 offload 状态（CPU/disk/preparing dtype），量化权重的 dtype 还是打包存储格式——模型代码若读 `weight.dtype`/`weight.device` 会拿到存储态而非计算态。因此计算流的精度与 device 必须由输入张量决定，从 model_fn 一路传到模型末端（详见 diffsynth-model-code 的「dtype 与 device 约定」）。需整组件 fp32 计算时（如 audio VAE），该组件的 ModelConfig 单独设 `computation_dtype=torch.float32`（参考 `examples/magi2/model_inference/MAGI-2-preview.py`）。
+
 ### 默认 vram_config
 
-**所有新模型默认使用以下 vram_config**：
+**非量化模型默认使用以下 vram_config**（CPU offload bf16 + EntroPack int8 量化）：
+
+```python
+from diffsynth.core.quant import QuantizeConfig
+
+vram_config = {
+    "offload_dtype": torch.bfloat16,
+    "offload_device": "cpu",
+    "onload_dtype": torch.bfloat16,
+    "onload_device": "cpu",
+    "preparing_dtype": torch.bfloat16,
+    "preparing_device": "cuda",
+    "computation_dtype": torch.bfloat16,
+    "computation_device": "cuda",
+    "quantize": QuantizeConfig(method="entropack_lossy_quant_int8_raw"),
+}
+```
+
+这个配置的含义：
+- 模型参数平时存放在 **内存（CPU）** 上，权重经 EntroPack int8 量化存储以降低占用
+- 计算时按层加载到 **CUDA（显存）** 计算
+- 配合 `vram_limit` 控制显存占用上限
+- 参考 `examples/qwen_image/model_inference_low_vram/Qwen-Image.py`
+
+**已量化（预量化）模型使用 Disk Offload**（权重已是量化包，不再动态量化）：
 
 ```python
 vram_config = {
@@ -91,7 +117,7 @@ vram_config = {
 - 模型参数平时存放在 **磁盘** 上，不占用内存和显存
 - 计算时按层从磁盘读取并加载到 **CUDA（显存）** 计算
 - 计算完成后释放，等待下次调用时重新读取
-- 配合 `vram_limit` 控制显存占用上限
+- 参考 `examples/minimax_h3_image/model_inference_low_vram/MiniMax-H3-Image-Pruned-EntroPack.py`、`examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar-EntroPack.py`
 
 **低显存推理脚本的 ModelConfig 注入规则**：
 - 只有**组件模型**的 ModelConfig 需要 `**vram_config`
@@ -480,20 +506,23 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
    - `tokenizer_config`、`processor_config` 等非组件配置**不需要**传入 `**vram_config`
    - 如果某组件运行报错，说明其 module_map 未正确注册，需补充注册（不要去掉 `**vram_config`）
 
-3. **在已注册 module_map 的 `ModelConfig` 列表之前插入默认 vram_config 定义**：
+3. **在已注册 module_map 的 `ModelConfig` 列表之前插入默认 vram_config 定义**（非量化模型需在文件头部添加 `from diffsynth.core.quant import QuantizeConfig`）：
 
 ```python
 vram_config = {
-    "offload_dtype": "disk",
-    "offload_device": "disk",
-    "onload_dtype": "disk",
-    "onload_device": "disk",
+    "offload_dtype": torch.bfloat16,
+    "offload_device": "cpu",
+    "onload_dtype": torch.bfloat16,
+    "onload_device": "cpu",
     "preparing_dtype": torch.bfloat16,
     "preparing_device": "cuda",
     "computation_dtype": torch.bfloat16,
     "computation_device": "cuda",
+    "quantize": QuantizeConfig(method="entropack_lossy_quant_int8_raw"),
 }
 ```
+
+已量化（预量化）模型改用 Disk Offload 配置（offload/onload 的 device/dtype 均为 `"disk"`，无 `quantize` 键），见上方「默认 vram_config」。
 
 4. **在所有模型组件的 `ModelConfig(...)` 中添加 `**vram_config`**：
 
@@ -538,7 +567,7 @@ pipe = ErnieImagePipeline.from_pretrained(
 
 **静态验证**（必须执行）：
 - [ ] `model_inference_low_vram/` 下脚本数量 = `model_inference/` 下脚本数量
-- [ ] 每个低显存脚本包含 `vram_config` 定义（8 个键）
+- [ ] 每个低显存脚本包含 `vram_config` 定义（8 个基础键；非量化模型另含 `quantize` 键）
 - [ ] 已注册 module_map 的组件对应的 `ModelConfig` 调用包含 `**vram_config`
 - [ ] 所有组件对应的 `ModelConfig` 调用均包含 `**vram_config`（含 DiT、VAE、TextEncoder 等所有模型组件）
 - [ ] `from_pretrained` 调用包含 `vram_limit` 参数
@@ -569,22 +598,24 @@ python examples/{series}/model_inference_low_vram/{first_feature}.py 2>&1 | tee 
 
 **记录显存占用**（如环境允许）：
 
-编写测试脚本，传入 `vram_limit=0`（不限制显存），记录峰值显存：
+编写测试脚本，不传 `vram_limit`（`None` 即不限制显存，动态显存管理不启用；注意 `vram_limit=0` 是尽全力减少显存占用，不是不限制），记录峰值显存：
 
 ```python
 # 测试脚本：packages/{model-name}/.sisyphus/execution-logs/{timestamp}_lowvram/scripts/test_vram.py
 from diffsynth.pipelines.{series} import {SeriesName}Pipeline, ModelConfig
+from diffsynth.core.quant import QuantizeConfig
 import torch
 
 vram_config = {
-    "offload_dtype": "disk",
-    "offload_device": "disk",
-    "onload_dtype": "disk",
-    "onload_device": "disk",
+    "offload_dtype": torch.bfloat16,
+    "offload_device": "cpu",
+    "onload_dtype": torch.bfloat16,
+    "onload_device": "cpu",
     "preparing_dtype": torch.bfloat16,
     "preparing_device": "cuda",
     "computation_dtype": torch.bfloat16,
     "computation_device": "cuda",
+    "quantize": QuantizeConfig(method="entropack_lossy_quant_int8_raw"),
 }
 
 pipe = {SeriesName}Pipeline.from_pretrained(
@@ -594,7 +625,6 @@ pipe = {SeriesName}Pipeline.from_pretrained(
         # 所有组件都加 **vram_config
         ModelConfig(model_id="...", origin_file_pattern="...", **vram_config),
     ],
-    vram_limit=0,  # 不限制显存
 )
 # 使用与低显存脚本相同的推理参数
 output = pipe(...)
@@ -616,7 +646,7 @@ python packages/{model-name}/.sisyphus/execution-logs/{timestamp}_lowvram/script
 |------|-----|
 | 低显存脚本运行 | PASSED / FAILED |
 | 输出一致性 | PASSED / FAILED |
-| 测试脚本 vram_limit | 0 (不限制) |
+| 测试脚本 vram_limit | 未传入（None，不限制） |
 | 最高显存占用 | {peak_vram:.2f} GB |
 
 > 注：显存占用仅供参考，超出 24GB 只需记录，不影响验证通过判定。
@@ -783,7 +813,7 @@ cat > packages/{model-name}/.sisyphus/user_report/lowvram-report.md << 'OUTER_EO
 ### 生成的文件
 
 - 低显存推理脚本: `{diffsynth_root}/examples/{series}/model_inference_low_vram/`
-- vram_config: 默认 Disk Offload（offload/onload 均为 `"disk"`）
+- vram_config: 非量化模型默认 CPU offload bf16 + `entropack_lossy_quant_int8_raw` 量化；预量化模型 Disk Offload
 - 细粒度显存管理: {已注册 module_map / 逐 token 模式跳过}
 
 ### module_map 注册
@@ -847,7 +877,7 @@ VRAM 管理的工作原理是：框架通过 `module_map` 查找表，递归地�
 - **以标准脚本为模板。** 低显存脚本在标准推理脚本基础上注入 vram_config 和 vram_limit，不重写
 - **所有模型默认注册 module_map。** 除 LLM 逐 token 模式外，所有模型组件都必须在 `vram_management_module_maps.py` 中注册，这是默认行为
 - **所有组件都必须注入 vram_config。** DiT、VAE、TextEncoder、ControlNet 等每一个模型组件的 ModelConfig 都必须添加 `**vram_config`，一个都不能少。如果某组件运行报错，唯一原因是 module_map 未正确注册，需补充注册（绝不允许通过移除 `**vram_config` 来绕过问题）
-- **vram_config 三层含义独立。** offload/onload/preparing/computation 的 device 和 dtype 可独立配置，默认 offload/onload 为 `"disk"`，模型参数平时驻留磁盘
+- **vram_config 三层含义独立。** offload/onload/preparing/computation 的 device 和 dtype 可独立配置。非量化模型默认 offload/onload 为 `"cpu"`（bf16）并附加 `quantize` 键；预量化模型默认 offload/onload 为 `"disk"`，模型参数平时驻留磁盘
 - **推理行为不变。** 低显存脚本的推理参数、输出格式必须与标准版本完全一致
 - **module_map 有参考。** 注册时必须参考 `vram_management_module_maps.py` 中已有模型的写法，保持风格一致
 - **优先使用 AutoWrappedModule。** 不要使用 `AutoWrappedNonRecurseModule`，除非 `AutoWrappedModule` 运行报错。`AutoWrappedNonRecurseModule` 用于阻止递归包裹的特殊场景（如 Wan/Mova 的 DiTBlock 内部管理递归），但大多数模型不需要。先试 `AutoWrappedModule`，报错再换。

@@ -182,8 +182,8 @@ Plan 文件采用统一的步骤章节格式，每个步骤包含「目标、执
 ```bash
 # 示例：用户说"只跑这几个脚本"
 TEST_SCRIPTS=(
-    "examples/ernie_image/model_inference/Ernie-Image-T2I.py"
-    "examples/ernie_image/model_inference/Ernie-Image-I2I.py"
+    "examples/ernie_image/model_inference/ERNIE-Image.py"
+    "examples/ernie_image/model_inference/ERNIE-Image-Turbo.py"
 )
 ```
 
@@ -309,8 +309,8 @@ def collect_new_or_modified_files(root_dir, before_snapshot):
 
 def make_unique_script_name(rel_script_path):
     """生成唯一的脚本标识符，避免不同目录下同名脚本冲突。
-    例: examples/ernie_image/model_inference/Ernie-Image-T2I.py -> inference_Ernie-Image-T2I
-         examples/ernie_image/model_inference_low_vram/Ernie-Image-T2I.py -> inference_low_vram_Ernie-Image-T2I
+    例: examples/ernie_image/model_inference/ERNIE-Image.py -> inference_ERNIE-Image
+         examples/ernie_image/model_inference_low_vram/ERNIE-Image.py -> inference_low_vram_ERNIE-Image
     """
     parts = Path(rel_script_path).parts
     stem = Path(rel_script_path).stem

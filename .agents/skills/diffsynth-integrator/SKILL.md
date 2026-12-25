@@ -79,6 +79,7 @@ packages/{model-name}/
 | 3 | `diffsynth-pipeline` | Pipeline 接入（每次调用处理一个功能） | — |
 | 3a | `diffsynth-pipeline-lowvram` | 低显存推理脚本 + VRAM 管理配置 | — |
 | 3b | `diffsynth-pipeline-training` | 训练模块接入 + 训练验证 | — |
+| 3c | `diffsynth-parallel-inference` | 并行推理接入 + 并行示例脚本（**可选，默认不做**；蓝图完成后与 training 完成后默认询问抉择；可能改 DiT 核心，宜在前置功能验证后） | ✅ 确认轴规划 |
 | 4 | `diffsynth-style` | 代码风格化：统一 pipeline/模型/脚本的代码风格 | — |
 | 5 | `diffsynth-testing` | 全量推理脚本测试 + 结果保存 | ✅ 确认输出质量 |
 | 6 | `diffsynth-docs` | 中英文文档生成 + README 更新 | — |
@@ -88,6 +89,8 @@ packages/{model-name}/
 ## 执行方式
 
 每个 step 由用户显式启动，不自动推进。但任何 step 执行前，**必须先确保 config.yaml 已填充**。
+
+**并行推理抉择点**：可选 step 3c（`diffsynth-parallel-inference`）默认不做，但在 **analysis 蓝图完成后（step 0）** 与 **training 完成后（step 3b）** 两个时点，默认询问用户是否启用并行推理；用户确认后才将其排入执行。
 
 ### 初始化规则
 

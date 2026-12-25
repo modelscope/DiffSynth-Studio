@@ -4,7 +4,7 @@
 
 ## 核心原则
 
-DiffSynth 提供统一的 `attention_forward` 函数，自动选择最优 attention 后端（flash_attention_4 → flash_attention_3 → flash_attention_2 → sage_attention → xformers → torch_sdpa）。接入新模型时，应将目标库的 attention 实现替换为此统一接口。
+DiffSynth 提供统一的 `attention_forward` 函数，自动选择最优 attention 后端（customized_fa_kernel → flash_attention_4 → flash_attention_3 → flash_attention_2 → xformers → torch_sdpa）。sage_attention 不在自动选择范围内，需通过 `DIFFSYNTH_ATTENTION_IMPLEMENTATION` 环境变量显式启用。接入新模型时，应将目标库的 attention 实现替换为此统一接口。
 
 ## `attention_forward` 权威实现
 
@@ -34,19 +34,21 @@ def attention_forward(
 
 | 优先级 | 后端 | 依赖 | 支持 pattern | 支持 custom mask |
 |--------|------|------|-------------|-----------------|
-| 1 | flash_attention_4 | `flash_attn.cute` | `b n s d` → 内部转 `b s n d` | 否 |
-| 2 | flash_attention_3 | `flash_attn_interface` | `b n s d` → 内部转 `b s n d` | 否 |
-| 3 | flash_attention_2 | `flash_attn` | `b n s d` → 内部转 `b s n d` | 否 |
-| 4 | sage_attention | `sageattention` | `b n s d`（无内部转置） | 否 |
+| 1 | customized_fa_kernel | `kernels` + 环境变量 `DIFFSYNTH_FLASH_ATTN_KERNEL_REPO_ID`/`DIFFSYNTH_FLASH_ATTN_KERNEL_VERSION` | `b n s d` → 内部转 `b s n d` | 否 |
+| 2 | flash_attention_4 | `flash_attn.cute` | `b n s d` → 内部转 `b s n d` | 否 |
+| 3 | flash_attention_3 | `flash_attn_interface` | `b n s d` → 内部转 `b s n d` | 否 |
+| 4 | flash_attention_2 | `flash_attn` | `b n s d` → 内部转 `b s n d` | 否 |
 | 5 | xformers | `xformers` | `b n s d` → 内部转 `b s n d` | 否 |
 | 6 | torch_sdpa | torch（无依赖） | `b n s d` | 是 |
+
+sage_attention（依赖 `sageattention`，pattern `b n s d` 无内部转置，不支持 custom mask）已注册但不参与自动选择，仅在 `DIFFSYNTH_ATTENTION_IMPLEMENTATION=sage_attention` 时使用。
 
 **关键实现细节**：
 - `rearrange_qkv` 内部使用 einops 将 QKV 从 pattern 转成内部所需格式
 - flash_attention_2/3/4 内部需要 `b s n d`，会自动从 `b n s d` 转换
 - sage_attention 内部直接接受 `b n s d`
 - torch_sdpa 内部直接接受 `b n s d`
-- `compatibility_mode=True` 或有 `attn_mask` 时走 torch 分支，该分支内再细分：`use_flex` 或给了 `score_mod` → `flex_attention`；给了 `window_size` → `torch_sdpa_sliding_window`（此时 `is_causal` 必须为 False 且 `attn_mask` 必须为 None）；否则 → `torch_sdpa`
+- 路由顺序：`use_flex` 或给了 `score_mod` → `flex_attention`；`compatibility_mode=True` → `torch_sdpa`；给了 `attn_mask` 且当前后端不支持 mask → 回退 `torch_sdpa`；给了 `window_size` 且后端不支持 window → `torch_sdpa_sliding_window`（此时 `is_causal` 必须为 False 且 `attn_mask` 必须为 None）；`is_causal=True` 且后端不支持 causal → 回退 `torch_sdpa`；否则走当前后端
 - sage_attention / xformers 遇到 `window_size` 或 `is_causal` 时会回退到 `compatibility_mode=True`
 
 ## Pattern 说明
@@ -218,11 +220,11 @@ attn_output = attention_forward(
 )
 ```
 
-**内部机制**（`torch_sdpa`，见 `diffsynth/core/attention/attention.py`）：QKV 统一转成 `b n s d` 后，检测到 Q 与 K/V 的 head 数（`n`）不一致即自动处理 GQA——
+**内部机制**（`torch_sdpa`，见 `diffsynth/core/attention/torch_attention.py`）：QKV 统一转成 `b n s d` 后，检测到 Q 与 K/V 的 head 数（`n`）不一致即自动处理 GQA——
 - 较新版本 torch（`scaled_dot_product_attention` 支持 `enable_gqa`）：直接传 `enable_gqa=True`
 - 低版本 torch：自动 `repeat` 展开 K/V 的 head 后再计算
 
-> GQA 自动展开在 `torch_sdpa` 后端实现（`compatibility_mode=True`、传入 `attn_mask` 或无其他后端时走此路径）。flash_attention 后端原生支持不同 head 数；若使用 sage / xformers 后端遇到 head 数不匹配，可设 `compatibility_mode=True` 强制走 torch_sdpa。
+> GQA 自动展开在 `torch_sdpa` 后端实现（`compatibility_mode=True`、传入 `attn_mask` 且当前后端不支持 mask、或无其他后端时走此路径）。flash_attention 后端原生支持不同 head 数；若使用 sage / xformers 后端遇到 head 数不匹配，可设 `compatibility_mode=True` 强制走 torch_sdpa。
 
 ### Custom Attention Mask
 
@@ -233,11 +235,11 @@ attn_output = attention_forward(
     q, k, v,
     q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
     attn_mask=custom_mask,
-    compatibility_mode=True,  # 有 custom mask 时必须设置
+    compatibility_mode=True,  # 强制走 torch_sdpa
 )
 ```
 
-**内部机制**：当 `attn_mask is not None` 或 `compatibility_mode=True` 时，直接路由到 `torch_sdpa`，绕过 flash/sage/xformers 后端。
+**内部机制**：`compatibility_mode=True` 时直接路由到 `torch_sdpa`；`attn_mask is not None` 时仅当当前后端不支持 mask 才回退到 `torch_sdpa`（flash/sage/xformers 均不支持 mask，因此实际仍会回退）。
 
 ### RoPE（旋转位置编码）
 

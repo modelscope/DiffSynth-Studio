@@ -102,7 +102,7 @@ class Router(DtypeGuardMixin, nn.Module):
 
 约定：
 
-* 原生 dtype 模块的输入边界做**无损 upcast**（如 bf16 激活进入 fp32 模块前 `x.to(weight.dtype)`），输出还原调用方 dtype。
+* 原生 dtype 模块的输入边界做**无损 upcast**：先保存调用方 dtype，再显式转换到模块的原生计算精度（如 bf16 激活进入 fp32 模块前 `x = x.to(torch.float32)`），输出还原调用方 dtype。参考 `models/vidu_s3_refiner.py` 的 `LatentUpscaler.forward`。
 * checkpoint dtype 即权威 dtype，三层机制保证它在加载、搬运、转换中不被改写。
 
 参考实现：`models/vidu_s3_quant.py`（`ViduInt8Linear` / `ViduW4A8Linear` / `GroupedW4A8Linear`）、`models/vidu_s3_dit.py`（`CaptionEmbedding`）、`models/vidu_s3_moe_dit.py`（`Router`）、`models/vidu_s3_refiner.py`（`LatentUpscaler`）。
