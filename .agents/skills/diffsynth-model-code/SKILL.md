@@ -557,7 +557,7 @@ cat ${EXEC_LOG_DIR}/outputs/target_model_init.txt
 4. 如果多个注册条目共享**同一个 checkpoint 文件**（如 LTX-2 单个 `.safetensors` 同时包含 DiT、VAE、text encoder），它们的 `origin_file_pattern` **相同**
 
 **为什么必须填写**：
-- 这是仓库约定，20 个系列的注册条目都带该注释，缺失会在 review 中被指出
+- 这是仓库约定，缺失会在 review 中被指出
 - 注释是给使用者的文档，告知"用什么 `ModelConfig` 加载这个模型"，也是 `origin_file_pattern` 唯一的可读记录
 - 注意注释**不参与加载逻辑**：`ModelPool.auto_load_model()` 只用 `hash_model_file` 算出的 `model_hash` 去匹配 `MODEL_CONFIGS`。所以加载失败时不要往注释上找原因
 

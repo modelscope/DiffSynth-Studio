@@ -21,8 +21,8 @@
 
 ## 模型总览
 
-|模型 ID|推理|低显存推理|全量训练|全量训练后验证|LoRA 训练|LoRA 训练后验证|
-|-|-|-|-|-|-|-|
+|模型 ID|推理|低显存推理|并行推理|全量训练|全量训练后验证|LoRA 训练|LoRA 训练后验证|
+|-|-|-|-|-|-|-|-|
 {每行对应 model_inference/ 下的一个推理脚本，从脚本中提取 model_id 作为第一列}
 {同一模型 ID 有多个脚本时，格式为：[模型 ID: 变体名](模型链接)。变体名来自脚本文件名，去掉 .py 后缀和前缀重复的系列名（如 Ernie-Image-T2I.py → T2I，Ernie-Image-T2I-PE.py → T2I-PE）}
 {某功能没有训练脚本时对应列填 -}
@@ -118,8 +118,8 @@
 
 ## Model Overview
 
-|Model ID|Inference|Low VRAM Inference|Full Training|Full Training Validation|LoRA Training|LoRA Training Validation|
-|-|-|-|-|-|-|-|
+|Model ID|Inference|Low VRAM Inference|Parallel Inference|Full Training|Full Training Validation|LoRA Training|LoRA Training Validation|
+|-|-|-|-|-|-|-|-|
 {Each row corresponds to one inference script under model_inference/, model_id extracted from the script}
 {When the same model ID has multiple scripts, format is: [Model ID: Variant](link). Variant name comes from script filename, removing .py extension and repeated series prefix (e.g. Ernie-Image-T2I.py → T2I, Ernie-Image-T2I-PE.py → T2I-PE)}
 {Use - for columns where training scripts are not available}
@@ -339,16 +339,16 @@ Running the following code will load the [{model_id}]({model_url}) model for inf
 
 位置：`README.md` 的 `## All Supported Models`、`README_zh.md` 的 `## 全部支持的模型`，均在文件末尾。
 
-表格 **8 列**，比文档页的模型总览表在最前多一个「基础架构」列：
+表格 **9 列**，比文档页的模型总览表在最前多一个「基础架构」列：
 
 ```markdown
-| 基础架构 | 模型 ID | 推理 | 低显存推理 | 全量训练 | 全量训练后验证 | LoRA 训练 | LoRA 训练后验证 |
-|-|-|-|-|-|-|-|-|
+| 基础架构 | 模型 ID | 推理 | 低显存推理 | 并行推理 | 全量训练 | 全量训练后验证 | LoRA 训练 | LoRA 训练后验证 |
+|-|-|-|-|-|-|-|-|-|
 ```
 
 ```markdown
-| Architecture | Model ID | Inference | Low VRAM Inference | Full Training | Validation After Full Training | LoRA Training | Validation After LoRA Training |
-|-|-|-|-|-|-|-|-|
+| Architecture | Model ID | Inference | Low VRAM Inference | Parallel Inference | Full Training | Validation After Full Training | LoRA Training | Validation After LoRA Training |
+|-|-|-|-|-|-|-|-|-|
 ```
 
 **分块与插入位置**：
@@ -393,7 +393,7 @@ Running the following code will load the [{model_id}]({model_url}) model for inf
 3. 中文用全角冒号 `：` 和顿号 `、`；英文用 `:` 和 `,`
 4. 缩进 4 个空格，嵌在类别项之下
 
-**该章节顶部的精选快速开始表格不要动**："快速开始，体验热门和最新模型" / "Quick start: experience popular and the latest models" 下面那张 8 列表格是人工精选的子集（当前只有 MiniMax-H3、ACE-Step、Z-Image、Krea-2），并非每个模型都在内——最新的 MiniMax-Music3 就不在。是否收录由维护者决定，不自动添加。
+**该章节顶部的精选快速开始表格不要动**："快速开始，体验热门和最新模型" / "Quick start: experience popular and the latest models" 下面那张 9 列表格是人工精选的子集，并非每个模型都在内。是否收录由维护者决定，不自动添加。
 
 ### README 更新要点
 
@@ -401,7 +401,7 @@ Running the following code will load the [{model_id}]({model_url}) model for inf
 2. **模型类型判断**：用于更新历史措辞和基础框架分类列表的归类，不决定表格位置
 3. **全局表插入位置**：new_series 插到表格最前；version_upgrade 插入该系列已有的连续块内
 4. **行一致性**：全局表的行与文档页模型总览表的行必须链接到相同的脚本
-5. **不要求表头一致**：全局表英文列头是 `Validation After Full Training` / `Validation After LoRA Training`，文档页是 `Full Training Validation` / `LoRA Training Validation`；且全局表 8 列、文档页 7 列。一致性只针对行内容，不针对列头措辞和列数
+5. **不要求表头一致**：全局表英文列头是 `Validation After Full Training` / `Validation After LoRA Training`，文档页是 `Full Training Validation` / `LoRA Training Validation`；且全局表 9 列、文档页 8 列。一致性只针对行内容，不针对列头措辞和列数
 6. **路径格式 — 区分文件类型**：
    - **README.md / README_zh.md** 中的代码链接：使用**根相对路径**（如 `/examples/{model}/model_inference/xxx.py`）
    - **模型文档**（`docs/zh/Model_Details/*.md`、`docs/en/Model_Details/*.md`）中的代码链接：使用**完整 GitHub URL**（如 `https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/{model}/model_inference/xxx.py`）
@@ -422,6 +422,7 @@ Running the following code will load the [{model_id}]({model_url}) model for inf
 | 模型 ID | Model ID |
 | 推理 | Inference |
 | 低显存推理 | Low VRAM Inference |
+| 并行推理 | Parallel Inference |
 | 全量训练 | Full Training |
 | 全量训练后验证 | Full Training Validation |
 | LoRA 训练 | LoRA Training |
@@ -436,7 +437,7 @@ Running the following code will load the [{model_id}]({model_url}) model for inf
 
 ## 关键规则
 
-1. **模型总览表格**：**new_series 严格 7 列**（模型 ID / 推理 / 低显存推理 / 全量训练 / 全量训练后验证 / LoRA 训练 / LoRA 训练后验证），不增不减，不支持的功能填 `-`，**不要加"额外参数"列**。version_upgrade 时沿用该页已有的列数——上游 `FLUX.md`、`LTX-2.md`、`Wan.md` 是 8 列（第 2 列为「额外参数」）的历史写法，追加行时对齐已有表头即可。
+1. **模型总览表格**：**new_series 严格 8 列**（模型 ID / 推理 / 低显存推理 / 并行推理 / 全量训练 / 全量训练后验证 / LoRA 训练 / LoRA 训练后验证），不增不减，不支持的功能填 `-`，**不要加"额外参数"列**。并行推理列链接 `model_inference_parallel/` 下的脚本，无并行脚本时填 `-`。version_upgrade 时沿用该页已有的列数——上游 `FLUX.md`、`LTX-2.md`、`Wan.md` 是 9 列（第 2 列为「额外参数」）的历史写法，追加行时对齐已有表头即可。
 2. **模型 ID 来源**：从每个推理脚本的 `ModelConfig(model_id=...)` 中提取，作为表格第一列。
 3. **每行一个脚本**：`model_inference/` 下的每个推理脚本都应该在模型总览表格中占一行（包括 PE 变体等）。如果某脚本没有对应的训练脚本，对应列填 `-`。
 3.1 **同一模型多脚本处理**：当同一模型 ID 对应多个推理脚本时，模型 ID 列格式为 `[模型 ID: 变体名](模型链接)`。变体名从脚本文件名提取：去掉 `.py` 后缀，去掉文件名前缀中重复的系列名部分。例如 `Ernie-Image-T2I.py` → `T2I`，`Ernie-Image-T2I-PE.py` → `T2I-PE`。参考 LTX-2.md 的表格格式（如 `LTX-2.3: OneStagePipeline-I2AV`）。
