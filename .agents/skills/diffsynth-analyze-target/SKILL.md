@@ -310,6 +310,10 @@ ln -sfn ${EXEC_LOG_DIR} packages/${MODEL_NAME}/.sisyphus/execution-logs/latest
 - **Transformers 接入**：`diffsynth/models/qwen_image_text_encoder.py` — 在 `__init__` 中 import transformers，手动构建 config，包装为 torch.nn.Module
 - **Diffusers 重构**：`diffsynth/models/flux2_vae.py` — 从 diffusers 源码重构为独立实现（不添加代码来源注释如 "copied from"）
 
+**2b.3. 并行可行性分析（供 diffsynth-parallel-inference）**
+
+分析目标库结构并记录到蓝图 §2.4：block 栈与 `_repeated_blocks`、注意力布局与 Q/KV 头数（GQA）、cross-attention 是否复制上下文、KV 前缀/流式 KV、有无 guidance（`cfg_scale`、是否正负拼 batch）、是否 MoE 及头数/专家数、不切权重的峰值显存。**并逐项对照接入指南 §3.3 的每个特殊 case（单流/复制 cross-attn/KV 前缀/双流多流/逐块切分/varlen/padding/disabled/None 留本卡），标注是否符合及依据位置**。据此给出 SP/CFG/EP/FSDP 各轴能接/不能接的初步结论（具体轴规划由 parallel-inference skill 推导）。
+
 **2c. 分析推理入口 / 功能规划**
 
 找到推理流程入口（含 `pipeline`、`inference`、`generate` 的文件），理解输入→处理→输出的完整流程。

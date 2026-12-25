@@ -197,6 +197,36 @@
 | `transformer/*.safetensors` | DiT | `{series}_dit` |
 | `vae/diffusion_pytorch_model.safetensors` | VAE | `{series}_vae` |
 
+### 2.4 并行可行性分析（供 diffsynth-parallel-inference 使用）
+
+本节为并行推理接入提供结构分析输入（并行接入本身是可选步骤，但本分析照常产出）。
+
+| 分析项 | 内容 | 决定的轴 |
+|---|---|---|
+| block 栈 | 重复 block 类与容器、`_repeated_blocks` 声明 | SP / FSDP |
+| 注意力布局 | Q/KV 头数、GQA、pattern、是否已走 `attention_forward` | SP（头数整除上限） |
+| cross-attention | 文本 K/V 是否复制上下文、子模块名 | SP `no_exchange_modules` |
+| KV 前缀 / 流式 KV | 有无缓存前缀、chunk 间留本卡的 KV | SP `kv_prefix_inputs` / None 输出 |
+| guidance | 有无负分支、`cfg_scale` 默认值、是否正负拼 batch | CFG |
+| MoE | 是否 MoE、头数/专家数、路由方式 | EP |
+| 显存 | 不切权重的峰值显存（实测或估算） | FSDP 脚本取舍（96G 门槛） |
+
+**特殊 case 逐项判定**（对照接入指南 §3.3 的每个案例，逐项标注是否符合及依据位置）：
+
+| 特殊 case | 是否符合 | 依据/代码位置 |
+|---|---|---|
+| 单流（token 共用一套权重） | {是/否} | {…} |
+| 复制 cross-attention（`no_exchange_modules`） | {是/否} | {子模块名} |
+| 复制 KV 前缀（`kv_prefix_inputs`） | {是/否} | {…} |
+| 双流/多流（联合注意力一起更新） | {是/否} | {…} |
+| 块间旁路需完整序列（`gather_between_blocks`） | {是/否} | {…} |
+| varlen/段边界/混合注意力范围（`cu_seqlens`） | {是/否} | {…} |
+| 自动 padding 精确一致（mask/重排，中段补齐偏差） | {是/否} | {…} |
+| 无法并行的函数（`sequence_parallel_disabled`） | {是/否} | {函数名} |
+| 输出留本卡（None，流式 KV） | {是/否} | {…} |
+
+**逐轴可行性结论**（能接/不能接及原因）：SP {…}；CFG {…}；EP {…}；FSDP {…}。具体轴规划由 diffsynth-parallel-inference 按其优先级推导。
+
 ## 3. Pipeline 功能规划（供 diffsynth-pipeline 使用）
 
 按从简单到难排序。每个功能对应一次 diffsynth-pipeline skill 调用。

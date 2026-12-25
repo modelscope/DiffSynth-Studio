@@ -14,6 +14,7 @@ packages/{model-name}/.sisyphus/skill_work_report/
 ├── pipeline-{feature}-report.md   # diffsynth-pipeline 的步骤报告（每个功能一个）
 ├── lowvram-report.md              # diffsynth-pipeline-lowvram 的步骤报告
 ├── pipeline-training-report.md    # diffsynth-pipeline-training 的步骤报告
+├── parallel-inference-report.md   # diffsynth-parallel-inference 的步骤报告
 ├── style-report.md                # diffsynth-style 的步骤报告
 ├── testing-report.md              # diffsynth-testing 的步骤报告
 ├── docs-report.md                 # diffsynth-docs 的步骤报告
