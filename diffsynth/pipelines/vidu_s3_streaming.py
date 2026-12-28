@@ -5,6 +5,8 @@ from PIL import Image
 
 from ..core.device.npu_compatible_device import get_device_type
 from ..core.loader.config import ModelConfig
+from ..core import load_state_dict
+from ..core.data.operators import LoadImage, LoadVideo, ImageCropAndResize, LoadPureAudioWithTorchaudio, GetElement
 from ..diffusion.base_pipeline import PipelineUnit
 from ..models.vidu_s3_kvcache import build_kv_compressor
 from ..models.vidu_s3_moe_dit import ViduS3AvatarMoEDiT
@@ -65,14 +67,19 @@ class ViduS3AvatarStreamingPipeline(ViduS3AvatarPipeline):
         pipe.vram_management_enabled = pipe.check_vram_management_state()
         return pipe
 
+    def get_fixed_embedding(self, config: ModelConfig):
+        config.download_if_necessary()
+        embedding = load_state_dict(config.path, torch_dtype=self.torch_dtype, device=self.device)
+        return embedding
+
     def init(self, first_frame, height=512, width=512, seed=42, rand_device="cpu", use_refiner=True, kv_compress_config=None,
-             fixed_prompt_embedding=None, fixed_silent_audio_embedding=None):
+             prompt_embedding=None, audio_embedding=None):
         self.clear()
         self.inputs_shared = {
             "first_frame": first_frame, "height": height, "width": width,
             "seed": seed, "rand_device": rand_device,
             "use_refiner": use_refiner, "kv_compress_config": kv_compress_config,
-            "fixed_prompt_embedding": fixed_prompt_embedding, "fixed_silent_audio_embedding": fixed_silent_audio_embedding,
+            "fixed_prompt_embedding": prompt_embedding, "fixed_silent_audio_embedding": audio_embedding,
             "chunk_id": 0, "audio_tail": None, "last_frame": None, "last_lr_frame": None,
             # ShapeChecker and InputImageEmbedder are shared with the offline pipeline, which requires a duration.
             "duration": 1, "references": None, "reference_time_ranges": None,
@@ -86,6 +93,20 @@ class ViduS3AvatarStreamingPipeline(ViduS3AvatarPipeline):
         self.load_models_to_device(self.in_iteration_models)
         self.dit.precompute(self.scheduler.sigmas.flip(0), self.device, self.torch_dtype)
         self.vae.model.encoder.compile(dynamic=False)
+
+    def get_data_loader(self, max_pixels=512*512, num_frames=99999999):
+        image_processor = ImageCropAndResize(
+            height=None, width=None, max_pixels=max_pixels,
+            height_division_factor=16, width_division_factor=16,
+        )
+        video_config = dict(
+            num_frames=num_frames, time_division_factor=12, time_division_remainder=1,
+            frame_rate=24, fix_frame_rate=True,
+        )
+        image_loader = LoadImage() >> image_processor
+        video_loader = LoadVideo(**video_config, frame_processor=image_processor)
+        audio_loader = LoadPureAudioWithTorchaudio(target_sample_rate=48000) >> GetElement(index=0)
+        return image_loader, video_loader, audio_loader
 
     def clear(self):
         self.inputs_shared = {}

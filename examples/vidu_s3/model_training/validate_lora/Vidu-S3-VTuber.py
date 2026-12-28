@@ -32,10 +32,10 @@ pipe = ViduS3AvatarPipeline.from_pretrained(
     ],
     tokenizer_config=ModelConfig(model_id="google/t5gemma-9b-9b-prefixlm-it", origin_file_pattern="./", **vram_config),
 )
-# Replace with a checkpoint from models/train/Vidu-S3-Pose-to-Avatar_lora to validate a training run.
-pipe.load_lora(pipe.dit, ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-Pose-to-Avatar", origin_file_pattern="models/model.safetensors"))
+# Replace with a checkpoint from models/train/Vidu-S3-VTuber_lora to validate a training run.
+pipe.load_lora(pipe.dit, ModelConfig(model_id="DiffSynth-Studio/Vidu-S3-VTuber", origin_file_pattern="models/model.safetensors"))
 
-sample = "data/diffsynth_example_dataset/vidu_s3/Vidu-S3-Pose-to-Avatar"
+sample = "data/diffsynth_example_dataset/vidu_s3/Vidu-S3-VTuber"
 duration, height, width = 5, 688, 384
 num_frames = 1 + round(duration * pipe.fps)
 first_frame = VideoData(f"{sample}/target.mp4", height=height, width=width)[0]
@@ -57,4 +57,4 @@ images = pipe(
     duration=duration,
     seed=42,
 )
-write_video_audio(images, audio, "video_Vidu-S3-Pose-to-Avatar_lora.mp4", fps=pipe.fps, audio_sample_rate=sample_rate)
+write_video_audio(images, audio, "video_Vidu-S3-VTuber_lora.mp4", fps=pipe.fps, audio_sample_rate=sample_rate)
