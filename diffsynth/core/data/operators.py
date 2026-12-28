@@ -353,6 +353,15 @@ class LoadPureAudioWithTorchaudio(DataProcessingOperator):
             return None
 
 
+class GetElement(DataProcessingOperator):
+
+    def __init__(self, index=0):
+        self.index = index
+
+    def __call__(self, data):
+        return data[self.index]
+
+
 class LoadMultiTrackAudio(DataProcessingOperator):
     def __init__(self, target_sample_rate=48000, max_audio_duration=None, division_factor=1):
         self.target_sample_rate = target_sample_rate

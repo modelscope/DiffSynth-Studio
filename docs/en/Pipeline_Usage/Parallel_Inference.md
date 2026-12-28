@@ -75,7 +75,7 @@ parallel_config = ParallelConfig(
 | `ParallelConfig.fsdp` | `None` | FSDP weight-sharding axis; enabled by passing `FSDPConfig(...)` |
 | `ParallelConfig.timeout_seconds` | `1800` | Timeout in seconds for establishing the communication group |
 | `SequenceParallelConfig.backend` | `"ulysses"` | Exchange backend for sequence parallelism |
-| `ExpertParallelConfig.ep_size` | `1` | Number of GPUs to shard MoE experts across; must divide the MoE head count |
+| `ExpertParallelConfig.ep_size` | `1` | GPUs per EP group. Must divide both the sequence group size and the number of units being sharded. |
 | `FSDPConfig.components` | `()` | Component names to shard with FSDP; empty means every component that declares repeated blocks |
 
 **Passing an axis's configuration enables that axis**; `ParallelConfig()` enables no parallelism. Axis sizes are not part of the configuration; they follow from `--nproc_per_node`.
@@ -86,7 +86,10 @@ parallel_config = ParallelConfig(
 
 Sequence and CFG parallelism shard **compute**; expert parallelism and FSDP shard **weights**, reducing per-GPU memory so large models fit.
 
-**Expert parallelism (EP)** targets MoE models: it shards the MoE heads (experts) across `ep_size` GPUs, each holding a contiguous run of whole heads, so top-k routing stays rank-local and dispatch/combine use all-to-all. It requires `MoE head count % ep_size == 0`. EP groups are contiguous rank chunks inside the sequence axis, so EP composes with Ulysses sequence parallelism (EP on the SP-local shard). For example, a 12-head MoE can use `ep_size=4`.
+**Expert parallelism (EP)** groups consecutive ranks on the sequence axis into groups of `ep_size`. The model determines how to split the weights.
+
+* MAGI-2 shards MoE heads. The head count must be divisible by `ep_size`. Each rank routes within its own heads and exchanges inputs and outputs through all-to-all.
+* Vidu-S3 Pro BF16 shards MoE experts. The expert count must be divisible by `ep_size`. Each rank routes tokens across all experts and runs only the selected experts it owns.
 
 ```python
 from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, CFGParallelConfig, ExpertParallelConfig

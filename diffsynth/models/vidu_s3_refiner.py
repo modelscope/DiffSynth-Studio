@@ -1,13 +1,16 @@
 """Vidu-S3 Refiner: INT8 transformer blocks + fp32 learned latent upscaler."""
 
+from functools import partial
+
 import torch
 import torch.distributed as dist
 from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .vidu_s3_kernels import apply_rotary, refiner_affine, refiner_swiglu, video_rotary, temporal_rotary
-from .vidu_s3_dit import GatedMLP, TimestepEmbedding, sequence_counts, gather_sequence, sequence_to_heads, heads_to_sequence
+from .vidu_s3_dit import GatedMLP, HeadAttention, TimestepEmbedding, sequence_counts, gather_sequence, sequence_to_heads, heads_to_sequence
 from ..core.attention import attention_forward
+from ..core.distributed import sequence_parallel_recipe
 from ..core.vram.dtype_guard import DtypeGuardMixin
 from .vidu_s3_quant import ViduInt8Linear
 
@@ -30,6 +33,7 @@ class RefinerAttention(nn.Module):
                  quantized_cp_rank: int | None = None):
         super().__init__()
         self.cp_group = cp_group
+        self.head_attention = HeadAttention()
         self.heads, self.head_dim = heads, hidden // heads
         self.quantized_cp_rank = quantized_cp_rank
         linear = ViduInt8Linear if quantized else nn.Linear
@@ -90,25 +94,40 @@ class RefinerAttention(nn.Module):
         )
         return projected.unflatten(0, (counts[rank], batch)).transpose(0, 1)
 
-    def forward(self, video: Tensor, audio: Tensor | None, video_rope, audio_rope):
+    def forward(self, video: Tensor, audio: Tensor | None, video_rope, audio_rope, lengths=None):
         video_counts = sequence_counts(video_rope.cos.shape[0], self.cp_group)
         qkv = self.project_qkv(video, self.x_qkv, video_counts)
         q, k, v = qkv.permute(2, 1, 0, 3, 4).unbind(-2)
         # Refiner keeps Q/K normalization and rotation in FP32 until this cast.
         q = apply_rotary(self.q_layernorm(q.float()), video_rope, output_dtype=q.dtype)
         k = apply_rotary(self.k_layernorm(k.float()), video_rope, output_dtype=k.dtype)
+        local_lengths = [q.shape[2]]
         if audio is not None:
             audio_counts = sequence_counts(audio_rope.cos.shape[0], self.cp_group)
             aqkv = self.project_qkv(audio, self.a_qkv, audio_counts)
             aq, ak, av = aqkv.permute(2, 1, 0, 3, 4).unbind(-2)
             aq = apply_rotary(self.a_q_layernorm(aq.float()), audio_rope, output_dtype=aq.dtype)
             ak = apply_rotary(self.a_k_layernorm(ak.float()), audio_rope, output_dtype=ak.dtype)
+            local_lengths.append(aq.shape[2])
             q, k, v = torch.cat((q, aq), dim=2), torch.cat((k, ak), dim=2), torch.cat((v, av), dim=2)
-        out = attention_forward(q, k, v).permute(2, 1, 0, 3)
+        out = attention_forward(
+            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2),
+            q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
+            customized_attention_forward=partial(self.attend, local_lengths, lengths),
+        ).permute(1, 2, 0, 3)
         if audio is None:
             return self.project_output(out, self.x_proj, video_counts), None
-        x_out, a_out = out.split((sum(video_counts), sum(audio_counts)))
+        x_out, a_out = out.split(local_lengths)
         return self.project_output(x_out, self.x_proj, video_counts), self.project_output(a_out, self.a_proj, audio_counts)
+
+    def attend(self, local_lengths, lengths, q, k, v, *patterns, **kwargs):
+        if q.shape[1] == sum(local_lengths):
+            return self.head_attention(q, k, v)
+        # Ulysses concatenates each rank's video and audio. Restore the global order without padding.
+        indices = torch.arange(q.shape[1], device=q.device).view(-1, sum(local_lengths))
+        valid = torch.cat([part.flatten()[:length] for part, length in zip(indices.split(local_lengths, dim=1), lengths)])
+        out = self.head_attention(q[:, valid], k[:, valid], v[:, valid])
+        return q.new_zeros(q.shape).index_copy_(1, valid, out)
 
 
 class AdaLN(nn.Module):
@@ -121,6 +140,11 @@ class AdaLN(nn.Module):
         return scale, gate.tanh(), mlp_scale, mlp_gate.tanh()
 
 
+@sequence_parallel_recipe(
+    split_dimensions_for_inputs={"video": 1, "audio": 1, "selector": 0, "video_rope": 0, "audio_rope": 0},
+    gather_dimensions_for_outputs={"video": 1, "audio": 1},
+    no_exchange_modules=("self_attention.head_attention",),
+)
 class RefinerBlock(nn.Module):
     def __init__(self, hidden: int, heads: int, ffn: int, *, avatar: bool, quantized: bool, cp_group=None,
                  quantized_cp_rank: int | None = None):
@@ -147,7 +171,7 @@ class RefinerBlock(nn.Module):
             values[2].add_(1)
             self.register_buffer("a_modulation", values, persistent=False)
 
-    def forward(self, video, audio, selector: Tensor | int, video_rope, audio_rope):
+    def forward(self, video, audio, selector: Tensor | int, video_rope, audio_rope, lengths=None):
         xs, xg, xms, xmg = self.x_modulation.unbind(1)
         if isinstance(selector, int):
             xs, xg, xms, xmg = xs[selector], xg[selector], xms[selector], xmg[selector]
@@ -157,7 +181,7 @@ class RefinerBlock(nn.Module):
         if audio is not None:
             aas, ag, ams, amg = self.a_modulation.unbind(0)
             audio_input = refiner_affine(audio, aas)
-        vx, ax = self.self_attention(video_input, audio_input, video_rope, audio_rope)
+        vx, ax = self.self_attention(video_input, audio_input, video_rope, audio_rope, lengths)
         quantized = isinstance(self.x_mlp.linear_fc2, ViduInt8Linear)
         video = refiner_affine(vx, xg, video, selector=selector)
         video_input = refiner_affine(video, xms, selector=selector)
@@ -324,8 +348,9 @@ class ViduS3Refiner(nn.Module):
         if self.task == "avatar":
             audio = audio_ref.permute(2, 0, 1).to(self.dtype)
             audio = self.a_embed(audio.transpose(0, 1))
+        lengths = [x.shape[1] for x in (video, audio) if x is not None]
         for block in self.vidu_blocks:
-            video, audio = block(video, audio, selector, video_rope, audio_rope)
+            video, audio = block(video, audio, selector, video_rope, audio_rope, lengths)
         velocity = self.final_layer(video, selector).transpose(0, 1)
         return velocity.reshape(frames, height, width, batch, -1).permute(3, 4, 0, 1, 2).float()
 

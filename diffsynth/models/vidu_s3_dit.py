@@ -18,6 +18,7 @@ from .vidu_s3_kvcache import pack_kv, unpack_kv
 from ..core.vram.dtype_guard import DtypeGuardMixin
 from ..core.gradient import gradient_checkpoint_forward
 from ..core.attention import attention_forward
+from ..core.distributed import sequence_parallel_recipe
 
 
 class TimestepEmbedding(nn.Module):
@@ -191,11 +192,35 @@ class RMSNorm(nn.Module):
         return F.rms_norm(x.float(), (x.shape[-1],), weight, eps=1e-6).to(x.dtype)
 
 
+class HeadAttention(nn.Module):
+    """Attention on full sequences after Ulysses has distributed the heads."""
+
+    def forward(self, q, k, v):
+        return attention_forward(q, k, v, q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")
+
+
+class ChunkAttention:
+    """Run attention on valid tokens and keep this call's KV on the local rank."""
+
+    def __init__(self, length, attend, *args):
+        self.length = length
+        self.attend = attend
+        self.args = args
+        self.kv = None
+
+    def __call__(self, q, k, v, *patterns, **kwargs):
+        length = self.length
+        out, self.kv = self.attend(q[:, :length], k[:, :length], v[:, :length], *self.args)
+        padding = q.shape[1] - length
+        return F.pad(out, (0, 0, 0, 0, 0, padding)) if padding else out
+
+
 class DenseAttention(nn.Module):
     def __init__(self, hidden: int, heads: int, *, avatar: bool, last: bool,
                  dtype: torch.dtype | None = None, reference_embeddings: int = 0):
         super().__init__()
         self.heads, self.head_dim = heads, hidden // heads
+        self.head_attention = HeadAttention()
         self.x_qkv = nn.Linear(hidden, 3 * hidden, bias=False, dtype=dtype)
         if avatar:
             self.a_qkv = nn.Linear(hidden, 3 * hidden, bias=False, dtype=dtype)
@@ -248,6 +273,16 @@ class DenseAttention(nn.Module):
     def forward(self, video, conditions: Conditions, history: list[KV], video_rope, history_rope):
         q, k, v = self.x_qkv(video).unflatten(-1, (self.heads, 3, self.head_dim)).unbind(-2)
         q, k, v = self.q_layernorm(q), self.k_layernorm(k), v.contiguous()
+        attend = ChunkAttention(video_rope.cos.shape[0], self.attend_video, conditions, history, video_rope, history_rope)
+        out = attention_forward(
+            q[None], k[None], v[None],
+            q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
+            customized_attention_forward=attend,
+        )
+        return self.x_proj(out[0].flatten(1)), attend.kv
+
+    def attend_video(self, q, k, v, conditions, history, video_rope, history_rope):
+        q, k, v = q[0], k[0].contiguous(), v[0].contiguous()
         current = KV(k, v)
         q, k = apply_rotary(q, video_rope), apply_rotary(k, video_rope)
         identity = None if self.r_embed is None else self.r_embed(torch.zeros(1, dtype=torch.long, device=q.device))[0]
@@ -267,8 +302,8 @@ class DenseAttention(nn.Module):
             values.append(hv)
         keys.extend((k, conditions.audio.key, conditions.caption.key))
         values.extend((v, conditions.audio.value, conditions.caption.value))
-        out = attention_forward(q[None], torch.cat(keys)[None], torch.cat(values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
-        return self.x_proj(out.flatten(1)), current
+        out = self.head_attention(q[None], torch.cat(keys)[None], torch.cat(values)[None])
+        return out, current
 
     def prefill_editing(self, reference, caption, reference_rope, reference_segment):
         shape = (self.heads, 3, self.head_dim)
@@ -295,10 +330,22 @@ class DenseAttention(nn.Module):
         shape = (self.heads, 3, self.head_dim)
         xq, xk, xv = self.x_qkv(target).unflatten(-1, shape).unbind(-2)
         xq, xk, xv = self.q_layernorm(xq), self.k_layernorm(xk), xv.contiguous()
+        nq, nk, nv = self.x_qkv(source).unflatten(-1, shape).unbind(-2)
+        attend = ChunkAttention(pos.video.cos.shape[0], self.attend_editing, conditions, history, pos, cache_sink)
+        target_out, source_out = attention_forward(
+            torch.stack((xq, nq)), torch.stack((xk, nk)), torch.stack((xv, nv)),
+            q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d",
+            customized_attention_forward=attend,
+        )
+        return self.x_proj(target_out.flatten(1)), self.x_proj(source_out.flatten(1)), attend.kv
+
+    def attend_editing(self, q, k, v, conditions, history, pos, cache_sink):
+        # Keep the target KV without retaining the stacked source tensors.
+        xq, xk, xv = q[0], k[0].clone(), v[0].clone()
         raw_video = KV(xk, xv)
         xq, xk = apply_rotary(xq, pos.video), apply_rotary(xk, pos.video)
 
-        nq, nk, nv = self.x_qkv(source).unflatten(-1, shape).unbind(-2)
+        nq, nk, nv = q[1], k[1], v[1]
         nq = apply_rotary(self.q_layernorm(nq), pos.video)
         nk = apply_rotary(self.k_layernorm(nk), pos.video)
         # R1 uses a full-head segment rotation in the activation dtype.
@@ -309,15 +356,18 @@ class DenseAttention(nn.Module):
         keys, values = history_parts(history, pos)
         keys.extend((conditions.reference.key, conditions.caption.key, xk, nk))
         values.extend((conditions.reference.value, conditions.caption.value, xv, nv))
-        out = attention_forward(xq[None], torch.cat(keys)[None], torch.cat(values)[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
-        target_out = self.x_proj(out.flatten(1))
-        out = attention_forward(nq[None], nk[None], nv[None], q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d", out_pattern="b s n d")[0]
-        source_out = self.x_proj(out.flatten(1))
+        target_out = self.head_attention(xq[None], torch.cat(keys)[None], torch.cat(values)[None])[0]
+        source_out = self.head_attention(nq[None], nk[None], nv[None])[0]
         # Sink positions stay fixed; rolling keys are re-rotated after eviction.
         current_video = KV(xk, xv) if cache_sink else raw_video
-        return target_out, source_out, current_video
+        return torch.stack((target_out, source_out)), current_video
 
 
+@sequence_parallel_recipe(
+    split_dimensions_for_inputs={"video": 0, "conditions": 1},
+    gather_dimensions_for_outputs={"video": 0, "video_kv": None},
+    no_exchange_modules=("self_attention.head_attention",),
+)
 class DenseBlock(nn.Module):
     def __init__(
         self, hidden: int, heads: int, ffn: int, *, avatar: bool, last: bool,
@@ -402,6 +452,15 @@ class DenseBlock(nn.Module):
         return target, source, video_kv
 
 
+@sequence_parallel_recipe(
+    split_dimensions_for_inputs={"target": 0, "source": 0, "conditions": 1},
+    gather_dimensions_for_outputs={"target": 0, "source": 0, "video_kv": None},
+    no_exchange_modules=("self_attention.head_attention",),
+)
+class EditingBlock(DenseBlock):
+    forward = DenseBlock.forward_editing
+
+
 class FinalLayer(nn.Module):
     def __init__(self, hidden: int, video_channels: int, *, dtype: torch.dtype | None = None):
         super().__init__()
@@ -483,7 +542,8 @@ class ViduS3AvatarDiT(nn.Module):
         self._adaln_precomputed = True
 
     def prepare_conditions(self, caption, audio, reference, audio_rope, history_rope,
-                           ref_rope, reference_ids, context=None, video_rope=None):
+                           ref_rope, reference_ids, context=None, video_rope=None, *,
+                           use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
         caption, audio = self.c_embed(caption), self.a_embed(audio)
         reference = self.patch_embed(reference) if reference is not None else None
         if context is not None:
@@ -493,13 +553,18 @@ class ViduS3AvatarDiT(nn.Module):
         conditions, raw_audio = [], []
         for i, block in enumerate(self.vidu_blocks):
             layer = unpack_kv([part[i] for part in self.history], self.kv_compressor)
-            caption, audio, caption_kv, audio_kv, raw_kv = block.prepare_conditions(
+            caption, audio, caption_kv, audio_kv, raw_kv = gradient_checkpoint_forward(
+                block.prepare_conditions, use_gradient_checkpointing, use_gradient_checkpointing_offload,
                 caption, audio, [KV(t[2], t[3]) for t in layer], audio_rope, history_rope)
             ref_kv, context_kv = None, None
             if reference is not None:
-                reference, ref_kv = block.prepare_reference(reference, ref_rope, reference_ids)
+                reference, ref_kv = gradient_checkpoint_forward(
+                    block.prepare_reference, use_gradient_checkpointing, use_gradient_checkpointing_offload,
+                    reference, ref_rope, reference_ids)
             if context is not None:
-                context, context_kv = block.prepare_reference(context, video_rope, context_ids, context_segment)
+                context, context_kv = gradient_checkpoint_forward(
+                    block.prepare_reference, use_gradient_checkpointing, use_gradient_checkpointing_offload,
+                    context, video_rope, context_ids, context_segment)
             conditions.append(Conditions(ref_kv, audio_kv, caption_kv, context_kv))
             raw_audio.append(raw_kv)
         self.raw_audio = raw_audio
@@ -527,7 +592,7 @@ class ViduS3AvatarDiT(nn.Module):
 
 
 class ViduS3EditingDiT(nn.Module):
-    _repeated_blocks = ["DenseBlock"]
+    _repeated_blocks = ["EditingBlock"]
 
     def __init__(
         self,
@@ -553,7 +618,7 @@ class ViduS3EditingDiT(nn.Module):
         self.c_embed = CaptionEmbedding(text_dim, hidden_size, caption_length)
         self.timestep_embed = TimestepEmbedding(hidden_size)
         self.vidu_blocks = nn.ModuleList(
-            DenseBlock(
+            EditingBlock(
                 hidden_size, num_attention_heads, ffn_hidden_size, avatar=False, last=i == num_layers - 1,
                 reference_embeddings=0,
             )
@@ -613,7 +678,7 @@ class ViduS3EditingDiT(nn.Module):
         for i, block in enumerate(self.vidu_blocks):
             history = unpack_kv([part[i] for part in self.history], self.kv_compressor)
             video, source, video_kv = gradient_checkpoint_forward(
-                block.forward_editing, use_gradient_checkpointing, use_gradient_checkpointing_offload,
+                block, use_gradient_checkpointing, use_gradient_checkpointing_offload,
                 video, source, step, self.conditions[i], history, pos, cache_sink=cache_sink,
             )
             if commit:

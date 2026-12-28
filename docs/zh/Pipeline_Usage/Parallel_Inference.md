@@ -75,7 +75,7 @@ parallel_config = ParallelConfig(
 | `ParallelConfig.fsdp` | `None` | FSDP 权重分片轴；传入 `FSDPConfig(...)` 启用 |
 | `ParallelConfig.timeout_seconds` | `1800` | 建立通信组的超时秒数 |
 | `SequenceParallelConfig.backend` | `"ulysses"` | 序列并行的交换后端 |
-| `ExpertParallelConfig.ep_size` | `1` | MoE 专家切分的卡数，须整除 MoE 头数 |
+| `ExpertParallelConfig.ep_size` | `1` | EP 组的卡数，须整除序列组大小和模型的分片单元数 |
 | `FSDPConfig.components` | `()` | 参与 FSDP 分片的组件名；为空表示所有声明了重复 block 的组件 |
 
 **传入哪个轴的配置，就启用哪个轴**；`ParallelConfig()` 不启用任何并行。各轴份数不在配置里，由 `--nproc_per_node` 决定。
@@ -86,7 +86,10 @@ parallel_config = ParallelConfig(
 
 序列并行与 CFG 并行切的是**计算**；专家并行与 FSDP 切的是**权重**，用于降低单卡显存、让大模型放得下。
 
-**专家并行（EP）** 面向 MoE 模型：把 MoE 的头（专家）按 `ep_size` 切到多卡，每卡只持有连续的一段完整头，top-k 路由保持 rank 本地，dispatch/combine 走 all-to-all。要求 `MoE 头数 % ep_size == 0`。EP 组是序列轴内部的连续 rank 块，因此可与 Ulysses 序列并行叠加（在 SP 局部分片上再做 EP）。例如 12 头的 MoE 可用 `ep_size=4`。
+**专家并行（EP）** 将序列轴内连续的 `ep_size` 张卡组成一组。模型决定沿哪个维度分片。
+
+* MAGI-2 按 MoE 头切分，头数须能被 `ep_size` 整除。各卡在本地头内路由，通过 all-to-all 交换输入和输出。
+* Vidu-S3 Pro BF16 按 MoE 专家切分，专家数须能被 `ep_size` 整除。各卡在全部专家中进行路由，只运行被选中的本地专家。
 
 ```python
 from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, CFGParallelConfig, ExpertParallelConfig

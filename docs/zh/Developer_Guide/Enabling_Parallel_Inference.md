@@ -91,7 +91,7 @@ ModuleList([Block, Other, Block, Block])   → 两个栈：[0] 与 [2,3]
 
 哪些类算 block 由模型声明决定：在 block 类上用 `sequence_parallel_recipe` 写出哪些输入的哪一维是 token 维（写法见 3.2），带声明的类即 block。上例的 `Other` 没有声明，只是索引上的间隔，它整份复制运行，前后的 Block 因此被切成两个栈。`gather_between_blocks=True` 时每个 block 各自成栈、块间序列完整（见案例 5）。
 
-由此得到边界：**分片只存在于栈内部**。栈外的噪声初始化、去噪循环、scheduler、VAE 解码看到的都是完整张量，各 rank 一致。
+默认在栈出口还原完整序列，栈外的噪声初始化、去噪循环、scheduler 和 VAE 解码看到的都是完整张量。需要留在本卡的输出可以单独声明（见案例 9）。
 
 ### 2.3 hook、sp_state、backend 怎么配合
 
@@ -100,7 +100,7 @@ ModuleList([Block, Other, Block, Block])   → 两个栈：[0] 与 [2,3]
 1. **栈入口**：`sp_hooks` 按声明切分各输入（序列长度不整除时尾部补齐），激活 `sp_state`，记录各输入切分后的长度与尾部补齐量。
 2. **block 内部**：计算照常。走到 `attention_forward` 时它读 `sp_state`：无状态或状态标记为不交换 → 直接调本地内核，与单卡一致；否则 → 委托 `sp_backend`。
 3. **交换节点**：`sp_backend` 做 all-to-all 换到头分片，调同一个本地内核，再换回序列分片。输出与本地残差对齐，block 继续在自己那段上算。
-4. **栈出口**：`sp_hooks` 把各卡结果 all-gather 拼回完整序列、裁掉补齐，注销状态。
+4. **栈出口**：`sp_hooks` 对指定了 gather 维的输出执行 all-gather 并裁掉补齐，原样返回标为 `None` 的输出，随后注销状态。
 
 状态每线程至多一个活跃实例，不支持嵌套。
 
@@ -167,7 +167,7 @@ class Block(torch.nn.Module):
 | 参数 | 说明 |
 | --- | --- |
 | `split_dimensions_for_inputs` | 输入名 → token 维。每个带张量的输入按自己的序列长度独立补齐并切分 |
-| `gather_dimensions_for_outputs` | 输入名 → 输出 gather 维。**插入顺序即返回值顺序**，与输入顺序无关 |
+| `gather_dimensions_for_outputs` | **按返回值顺序**逐项指定 gather 维，填 `None` 表示原样返回本卡的值 |
 | `no_exchange_modules` | 子模块名，其内部注意力不交换（K/V 是复制的上下文） |
 | `kv_prefix_inputs` | 复制前缀输入名 → 序列维。这些输入不切分，长度求和后作为 K/V 前缀 |
 
@@ -178,7 +178,10 @@ class Block(torch.nn.Module):
 * tuple/list（含 namedtuple）递归遍历，同一参数下的张量叶子须共享声明的 token 维与长度。
 * 序列长度不整除时尾部补零，出口按关联输入名裁掉。补齐 token 会参与注意力计算，需要精确一致时用 `cu_seqlens`（变长注意力的段边界，见案例 6）或 mask 排除。
 
-输出声明的要点：每个键标识「用哪个输入的补齐量裁剪这个输出」，值给出 gather 维（可与切分维不同）；键必须出现在输入声明中。返回单张量声明一项，返回扁平 tuple/list 按返回顺序逐项声明。某条流整体缺席（对应输入为 `None`）时该输出原样返回。
+返回单张量时声明一项，返回 tuple/list 时按顶层元素的顺序逐项声明。
+
+* 值为整数时，键必须是已声明的输入名。框架沿指定维度收集输出，按该输入的补齐量裁剪。若对应输入为 `None`，该输出原样返回。
+* 值为 `None` 时，键只标识返回项，无需同名输入。框架跳过收集和裁剪，即使同名输入参与了切分。
 
 后两个参数的用法见案例 2 与案例 3。`kv_prefix_inputs` 的键不得出现在 `split_dimensions_for_inputs` 中。
 
@@ -326,6 +329,20 @@ def generate_think(self, ...):
 denoise 遍正常分片，缓存 keys 由 `kv_prefix_inputs` 声明为复制前缀。Qwen-Image-2.1 同理：首步 `_forward_unsplit` 关掉并行，对完整的联合序列（文本与图像 token 拼成一条）做分段因果注意力并写 cache，后续解码步只分片待生成的图像 token。
 
 它既是上下文管理器也是装饰器，只影响包住的那一遍。
+
+#### 案例 9：将视频 KV 保留在本卡（`None`）
+
+Vidu-S3 Mini Editing 的每个 block 都返回 `target, source, video_kv`。栈出口只需收齐目标视频和源视频。
+
+```python
+@sequence_parallel_recipe(
+    split_dimensions_for_inputs={"target": 0, "source": 0, "conditions": 1},
+    gather_dimensions_for_outputs={"target": 0, "source": 0, "video_kv": None},
+    no_exchange_modules=("self_attention.head_attention",),
+)
+```
+
+QKV 交换后，每张卡都能看到全部视频位置，只负责一部分注意力头。block 在注意力回调中去掉补位，保存本卡的 K/V。下一个 chunk 仍由本卡处理这些头，所以 `history` 无需再次切分，`video_kv` 也无需跨卡收集。Avatar 只有一路视频，对应的输出声明是 `{"video": 0, "video_kv": None}`。
 
 ### 3.4 一个可运行的最小例子
 
