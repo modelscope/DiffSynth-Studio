@@ -160,6 +160,9 @@ class FrameSamplerByRateMixin:
             return reader.count_frames()
         meta_data = reader.get_meta_data()
         total_original_frames = int(reader.count_frames())
+        # At the native rate, container duration can be rounded down.
+        if meta_data.get("fps") == self.frame_rate:
+            return total_original_frames
         duration = meta_data["duration"] if "duration" in meta_data else total_original_frames / meta_data['fps']
         total_available_frames = math.floor(duration * self.frame_rate)
         return int(total_available_frames)
