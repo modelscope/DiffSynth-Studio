@@ -78,9 +78,10 @@ class ViduS3AvatarPipeline(BasePipeline):
         model_configs: list[ModelConfig] = [],
         tokenizer_config: ModelConfig = None,
         vram_limit: float = None,
+        parallel_config=None,
     ):
         pipe = ViduS3AvatarPipeline(device=device, torch_dtype=torch_dtype)
-        model_pool = pipe.download_and_load_models(model_configs, vram_limit)
+        model_pool = pipe.download_and_load_models(model_configs, vram_limit, parallel_config=parallel_config)
         pipe.text_encoder = model_pool.fetch_model("vidu_s3_text_encoder")
         pipe.dit = model_pool.fetch_model("vidu_s3_dit")
         if pipe.dit is None:
@@ -115,6 +116,7 @@ class ViduS3AvatarPipeline(BasePipeline):
         progress_bar_cmd: Callable = tqdm,
         kv_compress_config: list | dict | None = None,
         context_video: list[Image.Image] | None = None,
+        use_refiner: bool = True,
     ):
         self.scheduler.set_timesteps(special_case="avatar")
         inputs_shared = {
@@ -129,7 +131,10 @@ class ViduS3AvatarPipeline(BasePipeline):
         for unit in self.units:
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
         latents = self.denoise_backbone(inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd)
-        frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
+        if use_refiner:
+            frames = self.refine_and_decode(inputs_shared, latents, progress_bar_cmd)
+        else:
+            frames = decode_backbone_latents(self, latents)
         return self.vae_output_to_video(frames, pattern="T C H W")
 
     @torch.no_grad()
@@ -169,7 +174,7 @@ class ViduS3AvatarPipeline(BasePipeline):
 
     def denoise_backbone(self, inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd):
         self.dit.reset()
-        self.dit.kv_compressor = build_kv_compressor(inputs_shared["kv_compress_config"])
+        self.dit.kv_compressor = build_kv_compressor(inputs_shared["kv_compress_config"], self.parallel_config)
         self.load_models_to_device(self.in_iteration_models)
         timesteps = self.scheduler.timesteps
         self.dit.precompute(self.scheduler.sigmas.flip(0), inputs_shared["noise"].device, self.torch_dtype)
@@ -240,7 +245,8 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
         return {"chunk_video": video, **conditions}
 
     @staticmethod
-    def prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments=(), context_latents=None):
+    def prepare_conditions(pipe, chunk_id, grid, captions, audio_ref, speech_cond, reference_segments=(), context_latents=None,
+                           use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
         frames = 1 if chunk_id == 0 else BODY_FRAMES
         height, width = grid
         head_dim = pipe.dit.patch_embed[0].out_features // pipe.dit.num_heads
@@ -281,7 +287,10 @@ class ViduS3AvatarUnit_DenseConditioner(PipelineUnit):
         # Conditions
         conditions = pipe.dit.prepare_conditions(
             caption, audio, torch.cat(ref_tensors) if ref_tensors else None,
-            audio_rope, audio_history_rope, ref_rope, reference_ids, context, video_rope)
+            audio_rope, audio_history_rope, ref_rope, reference_ids, context, video_rope,
+            use_gradient_checkpointing=use_gradient_checkpointing,
+            use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
+        )
         return {"conditions": conditions, "video_rope": video_rope, "history_rope": history_rope}
 
 
@@ -589,11 +598,12 @@ class ViduS3AvatarUnit_ContextVideoEmbedder(PipelineUnit):
 
 
 class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
-    """Sample one body chunk, prefill its history under no_grad, and expose only that chunk to the loss."""
+    """Sample one body chunk for the loss, optionally backpropagating through its history."""
 
     def __init__(self):
         super().__init__(
-            input_params=("clip_latents", "head_latent", "grid", "captions", "audio_ref", "speech_cond", "reference_segments", "context_latents"),
+            input_params=("clip_latents", "head_latent", "grid", "captions", "audio_ref", "speech_cond", "reference_segments",
+                          "context_latents", "enable_grad_on_past_chunks", "use_gradient_checkpointing", "use_gradient_checkpointing_offload"),
             output_params=("input_latents", "conditions", "video_rope", "history_rope"),
             onload_model_names=("dit",),
         )
@@ -603,7 +613,8 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
         start = 1 + BODY_FRAMES * (chunk_id - 1)
         return clip_latents[:, :, start:start + BODY_FRAMES]
 
-    def process(self, pipe, clip_latents, head_latent, grid, captions, audio_ref, speech_cond, reference_segments, context_latents=None):
+    def process(self, pipe, clip_latents, head_latent, grid, captions, audio_ref, speech_cond, reference_segments, context_latents=None,
+                enable_grad_on_past_chunks=False, use_gradient_checkpointing=False, use_gradient_checkpointing_offload=False):
         if not pipe.scheduler.training:
             return {}
         pipe.load_models_to_device(self.onload_model_names)
@@ -617,6 +628,7 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
         timesteps = pipe.scheduler.timesteps
         with torch.no_grad():
             dit.precompute(pipe.scheduler.sigmas.flip(0), pipe.device, pipe.torch_dtype)
+        with torch.set_grad_enabled(bool(enable_grad_on_past_chunks)):
             for j in range(k):
                 latents = head_latent if j == 0 else self.body_slice(clip_latents, j)
                 timestep = timesteps[-1]
@@ -625,11 +637,31 @@ class ViduS3AvatarUnit_TrainingChunk(PipelineUnit):
                     timestep = timesteps[-2]
                     noise = torch.randn_like(latents)
                     latents = pipe.scheduler.add_noise(latents, noise, timestep)
-                conditions = prepare_conditions(pipe, j, grid, captions, audio_ref, speech_cond, reference_segments, context_latents)
-                pipe.model_fn(dit, latents, timestep, write=True, **conditions)
+                conditions = prepare_conditions(
+                    pipe, j, grid, captions, audio_ref, speech_cond, reference_segments, context_latents,
+                    use_gradient_checkpointing=use_gradient_checkpointing,
+                    use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
+                )
+                pipe.model_fn(
+                    dit, latents, timestep, write=True,
+                    use_gradient_checkpointing=use_gradient_checkpointing,
+                    use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
+                    **conditions,
+                )
         target = self.body_slice(clip_latents, k).contiguous()
-        conditions = prepare_conditions(pipe, k, grid, captions, audio_ref, speech_cond, reference_segments, context_latents)
+        conditions = prepare_conditions(
+            pipe, k, grid, captions, audio_ref, speech_cond, reference_segments, context_latents,
+            use_gradient_checkpointing=use_gradient_checkpointing,
+            use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
+        )
         return {"input_latents": target, **conditions}
+
+
+def decode_backbone_latents(pipe, latents, tiled=False):
+    pipe.load_models_to_device(("vae",))
+    latent = torch.cat(latents, dim=2).to(dtype=pipe.torch_dtype)
+    frames = pipe.vae.decode([latent[0]], device=pipe.device, tiled=tiled)
+    return frames.float().clamp_(-1, 1).squeeze(0).permute(1, 0, 2, 3).contiguous().cpu()
 
 
 def slice_audio_chunk(audio_ref, speech_cond, chunk_id):

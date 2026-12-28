@@ -29,14 +29,14 @@ def load_model(model_class, path, config=None, torch_dtype=torch.bfloat16, devic
             stack.enter_context(init_context)
         model = model_class(**config)
     from ..distributed.ep import install_expert_parallel
-    install_expert_parallel(model, parallel_config)
-    if quantize is not None and parallel_config is not None and parallel_config.expert_enabled:
+    ep_sharded = install_expert_parallel(model, parallel_config)
+    if quantize is not None and ep_sharded:
         raise ValueError("expert parallelism cannot be combined with quantization")
     if fsdp:
         if parallel_config is not None and parallel_config.expert_enabled:
             raise ValueError("expert parallelism cannot be combined with FSDP2 on the same model")
         return _load_model_fsdp2(model, path, torch_dtype, state_dict_converter, use_disk_map, state_dict, device, pin_memory=pin_memory)
-    if parallel_config is not None and parallel_config.expert_enabled:
+    if ep_sharded:
         return _load_model_ep(model, path, torch_dtype, state_dict_converter, module_map, vram_config, vram_limit, device, state_dict, pin_memory=pin_memory)
     # What is `module_map`?
     # This is a module mapping table for VRAM management.
@@ -187,7 +187,7 @@ def _load_model_ep(model, path, torch_dtype, state_dict_converter, module_map, v
         devices = [vram_config["offload_device"], vram_config["onload_device"], vram_config["preparing_device"], vram_config["computation_device"]]
         dev = [d for d in devices if d != "disk"][0]
         dtypes = [vram_config["offload_dtype"], vram_config["onload_dtype"], vram_config["preparing_dtype"], vram_config["computation_dtype"]]
-        dtype = [d for d in dtypes if d != "disk"][0]
+        dtype = None if torch_dtype is None else [d for d in dtypes if d != "disk"][0]
         if vram_config["offload_device"] != "disk":
             sd = SliceDiskMap(path, dev, slices, torch_dtype=dtype, state_dict_converter=state_dict_converter, pin_memory=pin_memory)
             model.load_state_dict({k: sd[k] for k in sd}, assign=True)

@@ -546,10 +546,11 @@ def expert_tile_rows(rows: int, experts: int) -> int:
 
 
 @triton.jit
-def count_routes(INDICES, COUNTS, ROUTES: tl.constexpr, BLOCK: tl.constexpr):
+def count_routes(INDICES, COUNTS, ROUTES: tl.constexpr, EXPERTS: tl.constexpr, BLOCK: tl.constexpr):
     route = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     expert = tl.load(INDICES + route, route < ROUTES, other=0).to(tl.int32)
-    tl.atomic_add(COUNTS + expert, 1, route < ROUTES, sem="relaxed")
+    valid = (route < ROUTES) & (expert >= 0) & (expert < EXPERTS)
+    tl.atomic_add(COUNTS + expert, 1, valid, sem="relaxed")
 
 
 @triton.jit
@@ -569,19 +570,20 @@ def prefix_routes(COUNTS, ROW_OFFSETS, TILE_OFFSETS, CURSORS, EXPERTS: tl.conste
 @triton.jit
 def scatter_routes(
     INDICES, CURSORS, TOKEN_INDICES, EXPERT_INDICES, REVERSE_INDICES,
-    ROUTES: tl.constexpr, TOP_K: tl.constexpr, BLOCK: tl.constexpr,
+    ROUTES: tl.constexpr, TOP_K: tl.constexpr, EXPERTS: tl.constexpr, BLOCK: tl.constexpr,
 ):
     route = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     valid = route < ROUTES
     expert = tl.load(INDICES + route, valid, other=0).to(tl.int32)
-    destination = tl.atomic_add(CURSORS + expert, 1, valid, sem="relaxed")
-    tl.store(TOKEN_INDICES + destination, route // TOP_K, valid)
-    tl.store(EXPERT_INDICES + destination, expert, valid)
-    tl.store(REVERSE_INDICES + route, destination, valid)
+    local = valid & (expert >= 0) & (expert < EXPERTS)
+    destination = tl.atomic_add(CURSORS + expert, 1, local, sem="relaxed")
+    tl.store(TOKEN_INDICES + destination, route // TOP_K, local)
+    tl.store(EXPERT_INDICES + destination, expert, local)
+    tl.store(REVERSE_INDICES + route, tl.where(local, destination, -1), valid)
 
 
 def dispatch(indices: Tensor, num_experts: int) -> ExpertRouting:
-    """Group top-k routes without copying activations or reading counts on the host."""
+    """Group top-k routes, skipping expert IDs outside the local expert range."""
     indices = indices.contiguous()
     tokens, top_k = indices.shape
     routes = tokens * top_k
@@ -594,12 +596,12 @@ def dispatch(indices: Tensor, num_experts: int) -> ExpertRouting:
     reverse_indices = torch.empty((tokens, top_k), device=indices.device, dtype=torch.int32)
     with torch.cuda.device(indices.device):
         if routes:
-            count_routes[(triton.cdiv(routes, 256),)](indices, counts, routes, 256)
+            count_routes[(triton.cdiv(routes, 256),)](indices, counts, routes, num_experts, 256)
         prefix_routes[(1,)](counts, row_offsets, tile_offsets, cursors, num_experts,
                             triton.next_power_of_2(num_experts), expert_tile_rows(routes, num_experts))
         if routes:
             scatter_routes[(triton.cdiv(routes, 256),)](
-                indices, cursors, token_indices, expert_indices, reverse_indices, routes, top_k, 256,
+                indices, cursors, token_indices, expert_indices, reverse_indices, routes, top_k, num_experts, 256,
             )
     return ExpertRouting(token_indices, expert_indices, reverse_indices, row_offsets, tile_offsets)
 
@@ -783,18 +785,18 @@ def combine_routes(VALUES, REVERSE_INDICES, WEIGHTS, OUTPUT, TOKENS: tl.constexp
     result = tl.full((BLOCK,), 0.0, tl.float32)
     for slot in tl.static_range(TOP_K):
         route = tl.load(REVERSE_INDICES + token * TOP_K + slot, valid, other=0)
-        value = tl.load(VALUES + route.to(tl.int64) * N + channel, valid, other=0).to(tl.float32)
+        value = tl.load(VALUES + route.to(tl.int64) * N + channel, valid & (route >= 0), other=0).to(tl.float32)
         weight = tl.load(WEIGHTS + token * TOP_K + slot, valid, other=0).to(tl.float32)
         result = tl.fma(value, weight, result)
     tl.store(OUTPUT + offset, result, valid)
 
 
-def combine(values: Tensor, weights: Tensor, routing: ExpertRouting) -> Tensor:
+def combine(values: Tensor, weights: Tensor, routing: ExpertRouting, *, output_dtype=None) -> Tensor:
     """Accumulate in original top-k slot order in FP32, then cast once."""
     weights = weights.contiguous()
     tokens, top_k = weights.shape
     channels = values.shape[-1]
-    output = torch.empty((tokens, channels), device=values.device, dtype=values.dtype)
+    output = torch.empty((tokens, channels), device=values.device, dtype=output_dtype or values.dtype)
     if tokens:
         with torch.cuda.device(values.device):
             combine_routes[(triton.cdiv(tokens * channels, 256),)](

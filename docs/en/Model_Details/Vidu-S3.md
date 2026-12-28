@@ -108,29 +108,31 @@ write_video_audio(images, mux_audio[0], "video_Vidu-S3-Mini-Avatar-Reference-Ent
 
 ## Model Overview
 
-|Model ID|Inference|Low VRAM Inference|Full Training|Full Training Validation|LoRA Training|LoRA Training Validation|
-|-|-|-|-|-|-|-|
-|[GensPI/Vidu-S3: Avatar-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/full/Vidu-S3-Mini-Avatar.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_full/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Avatar.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Avatar.py)|
-|[DiffSynth-Studio/Vidu-S3-EntroPack: Avatar-Mini Pruned](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar-Pruned.py)|-|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Avatar-Pruned.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Avatar-Pruned.py)|
-|[DiffSynth-Studio/Vidu-S3-EntroPack: Avatar-Mini EntroPack](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar-EntroPack.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar-EntroPack.py)|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Avatar-EntroPack.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Avatar-EntroPack.py)|
-|[GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-Avatar.py)|-|-|-|-|
-|[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/full/Vidu-S3-Mini-Editing.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_full/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Editing.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Editing.py)|
-|[DiffSynth-Studio/Vidu-S3-EntroPack: Editing-Mini Pruned](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing-Pruned.py)|-|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Editing-Pruned.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Editing-Pruned.py)|
-|[DiffSynth-Studio/Vidu-S3-EntroPack: Editing-Mini EntroPack](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing-EntroPack.py)|-|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Editing-EntroPack.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Editing-EntroPack.py)|
-|[GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-Editing.py)|-|-|-|-|
-|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-Avatar.py)|-|-|-|-|
-|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-W4A8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-Avatar.py)|-|-|-|-|
-|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-Editing.py)|-|-|-|-|
-|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-W4A8-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-Editing.py)|-|-|-|-|
+|Model ID|Inference|Low VRAM Inference|Parallel Inference|Full Training|Full Training Validation|LoRA Training|LoRA Training Validation|
+|-|-|-|-|-|-|-|-|
+|[GensPI/Vidu-S3: Avatar-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/full/Vidu-S3-Mini-Avatar.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_full/Vidu-S3-Mini-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Avatar.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Avatar.py)|
+|[DiffSynth-Studio/Vidu-S3-EntroPack: Avatar-Mini Pruned](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar-Pruned.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar-Pruned.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Mini-Avatar-Pruned.py)|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Avatar-Pruned.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Avatar-Pruned.py)|
+|[DiffSynth-Studio/Vidu-S3-EntroPack: Avatar-Mini EntroPack](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar-EntroPack.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Avatar-EntroPack.py)|-|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Avatar-EntroPack.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Avatar-EntroPack.py)|
+|[GensPI/Vidu-S3: Avatar-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Mini-INT8-Avatar.py)|-|-|-|-|
+| Vidu-S3 | [DiffSynth-Studio/Vidu-S3-Pose-to-Avatar](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Pose-to-Avatar) | [code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pose-to-Avatar.py) | [code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pose-to-Avatar.py) | - | - | - | [code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Pose-to-Avatar.sh) | [code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Pose-to-Avatar.py) |
+|[GensPI/Vidu-S3: Editing-Mini bf16](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/full/Vidu-S3-Mini-Editing.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_full/Vidu-S3-Mini-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Editing.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Editing.py)|
+|[DiffSynth-Studio/Vidu-S3-EntroPack: Editing-Mini Pruned](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing-Pruned.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Editing-Pruned.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Mini-Editing-Pruned.py)|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Editing-Pruned.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Editing-Pruned.py)|
+|[DiffSynth-Studio/Vidu-S3-EntroPack: Editing-Mini EntroPack](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Editing-EntroPack.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-Editing-EntroPack.py)|-|-|-|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/lora/Vidu-S3-Mini-Editing-EntroPack.sh)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_training/validate_lora/Vidu-S3-Mini-Editing-EntroPack.py)|
+|[GensPI/Vidu-S3: Editing-Mini INT8](https://huggingface.co/GensPI/Vidu-S3)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-INT8-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Mini-INT8-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Mini-INT8-Editing.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Pro-Avatar.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Avatar-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-W4A8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-Avatar.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Pro-W4A8-Avatar.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro bf16](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Pro-Editing.py)|-|-|-|-|
+|[DiffSynth-Studio/Vidu-S3-Repackage: Editing-Pro W4A8](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-Repackage)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Pro-W4A8-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_low_vram/Vidu-S3-Pro-W4A8-Editing.py)|[code](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference_parallel/Vidu-S3-Pro-W4A8-Editing.py)|-|-|-|-|
 
 ## Model Inference
 
-Vidu-S3 exposes two separate pipelines with distinct input signatures:
+Vidu-S3 exposes the following pipelines:
 
 * `ViduS3AvatarPipeline` (`diffsynth.pipelines.vidu_s3`) — audio-driven portrait animation (IA2V).
 * `ViduS3EditingPipeline` (`diffsynth.pipelines.vidu_s3_editing`) — reference-image-guided video editing (V2V).
+* `ViduS3AvatarStreamingPipeline` (`diffsynth.pipelines.vidu_s3_streaming`) — strictly causal streaming variant of Avatar, consuming and emitting one 0.5s chunk at a time.
 
-Models are loaded via `from_pretrained`; see [Loading Models](../Pipeline_Usage/Model_Inference.md#loading-models). Both pipelines return a list of PIL images, using a backbone that generates low-resolution chunks causally, a refiner that performs 2x latent upsampling with a single refinement step, and LightVAE streaming decoding.
+Models are loaded via `from_pretrained`; see [Loading Models](../Pipeline_Usage/Model_Inference.md#loading-models). These pipelines return a list of PIL images, using a backbone that generates low-resolution chunks causally, a refiner that performs 2x latent upsampling with a single refinement step, and LightVAE streaming decoding.
 
 ### Attention Backend
 
@@ -161,10 +163,49 @@ Parameters:
 * `audio_sample_rate` specifies the input audio sample rate and defaults to 48000 Hz. Audio is automatically resampled based on this value.
 * `references`: optional reference images grouped by time segment; `references[i]` is the active set for segment i (up to 3 images per segment, `[]` means no reference image in that segment).
 * `reference_time_ranges`: `[start, end]` second pairs aligned with `references`, applied at 0.5s chunk granularity (`start <= t < end`). Time not covered by any range uses no reference image, and the last segment is not extended. May be omitted for a single set (defaults to `[0, duration]`).
+* `context_video`: optional list of context video frames (PIL Images) aligned frame-by-frame with the generated video at 24 fps; `1 + duration*24` frames are used, padded with black frames if shorter and truncated if longer. Avatar-Mini only.
 * `duration`: clip length in seconds, 0.5s steps, ≥1s.
-* `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; **the output video is always 2× these values** (default output `1024×1024`). Reference images are fitted to the `height*width` area keeping their own aspect ratio.
+* `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; with `use_refiner=True` **the output video is 2× these values** (default output `1024×1024`), with `False` it matches them. Reference images are fitted to the `height*width` area keeping their own aspect ratio.
 * `seed`: random seed, default 42.
 * `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
+* `use_refiner`: `True` (default) runs the refiner and outputs 2× resolution; `False` skips the refiner and decodes the backbone latents directly with the VAE, giving 1× resolution at roughly half the runtime, without loading refiner weights.
+
+### Streaming Avatar (`ViduS3AvatarStreamingPipeline`)
+
+`ViduS3AvatarStreamingPipeline` subclasses `ViduS3AvatarPipeline` and loads weights the same way, but replaces whole-clip generation with **strictly causal streaming**: each call receives only the current 0.5s of input — no total duration and no future audio are required — and returns the frames for that chunk.
+
+```python
+from diffsynth.pipelines.vidu_s3_streaming import ViduS3AvatarStreamingPipeline
+
+pipe = ViduS3AvatarStreamingPipeline.from_pretrained(...)  # same arguments as ViduS3AvatarPipeline
+pipe.init(first_frame, height=688, width=384, seed=42)
+images = []
+for chunk_id in range(20):  # 10 seconds = 20 chunks of 0.5s
+    chunk = audio[..., chunk_id * 24000:(chunk_id + 1) * 24000]
+    images += pipe(prompt=prompt, audio=chunk, audio_sample_rate=48000)
+pipe.clear()
+```
+
+`init(first_frame, height=512, width=512, seed=42, rand_device="cpu", use_refiner=True, kv_compress_config=None)` starts a new stream:
+
+* `first_frame` / `height` / `width` / `seed` / `rand_device` / `kv_compress_config`: same meaning as in the offline Avatar pipeline.
+* `use_refiner`: `True` (default) runs the refiner and outputs 2× resolution; `False` skips the refiner and decodes backbone latents directly with LightVAE, outputting 1× resolution without loading refiner weights.
+
+`__call__(prompt, audio, audio_sample_rate=48000, references=None, context_video=None)` generates one chunk; every input applies to that chunk only:
+
+* `prompt`: prompt string for this chunk. Prompts already encoded hit the cache, so the text encoder is not run again.
+* `audio` / `audio_sample_rate`: the 0.5s of audio for this chunk (24000 samples at 48 kHz), shaped `[C, T]` or `[1, C, T]`, zero-padded if shorter; a zero tensor means silent driving.
+* `references`: reference images active in this chunk (up to 3).
+* `context_video`: the 12 context frames for this chunk (Avatar-Mini only).
+
+`clear()` resets the backbone KV-Cache and the refiner / LightVAE streaming state to start a new sequence; the prompt embedding cache is kept, and `init()` calls it internally.
+
+Output and state:
+
+* The first call returns 13 frames (the anchor frame from `first_frame` plus 12), later calls return 12 each, matching the offline `1 + 12N` layout.
+* Cross-chunk state (backbone sliding-window KV, refiner window, LightVAE causal cache, noise generators) is maintained inside the pipeline, so memory does not grow with stream length.
+
+See the streaming block at the end of [Vidu-S3-Mini-Avatar.py](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/vidu_s3/model_inference/Vidu-S3-Mini-Avatar.py) for a complete call.
 
 ### Editing (`ViduS3EditingPipeline`)
 
@@ -233,9 +274,10 @@ Parameters:
 * `prompt`: a single static prompt.
 * `video`: source video as a list of PIL images. The frame count is truncated down to `4k+1` to match the causal chunk structure; the output duration mirrors the input. `VideoData` reads a video file into indexable PIL frames.
 * `reference_images`: 0–2 images, ordered to match `<Image1>/<Image2>` in the prompt. With no reference image the edit is text-guided.
-* `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; **the output video is always 2× these values** (default output `1024×1024`). Reference images are fitted to the `height*width` area keeping their own aspect ratio.
+* `height` / `width`: resolution in pixels (default `512×512`), rounded to multiples of 16; with `use_refiner=True` **the output video is 2× these values** (default output `1024×1024`), with `False` it matches them. Reference images are fitted to the `height*width` area keeping their own aspect ratio.
 * `seed`: random seed, default 42.
 * `kv_compress_config`: optional list of compression stages for the backbone KV-Cache; `None` (default) disables compression. For example `[{"method": "entropack", "target_bpp": 8.0}]`, where `target_bpp` is the number of bits per value after compression (bf16 stores 16), giving a compression ratio of about `16 / target_bpp`. See [Context Compression](../Pipeline_Usage/KV_Cache_Compression.md) for the available stages and values.
+* `use_refiner`: `True` (default) runs the refiner and outputs 2× resolution; `False` skips the refiner and decodes the backbone latents directly with the VAE, giving 1× resolution at roughly half the runtime, without loading refiner weights.
 
 Editing has no audio branch; its output is silent video — mux the source audio separately if needed.
 
@@ -310,6 +352,7 @@ Use [`train.py`](https://github.com/modelscope/DiffSynth-Studio/blob/main/exampl
     * Gradient Configuration
         * `--use_gradient_checkpointing` — Whether to enable gradient checkpointing.
         * `--use_gradient_checkpointing_offload` — Offload gradient checkpoints to CPU memory.
+        * `--enable_grad_on_past_chunks` — Enabled by default. Gradients from the target loss flow through the KV cache to all preceding chunks. GPU memory usage increases with history length. Use `--no-enable_grad_on_past_chunks` to limit backpropagation to the target chunk. For two-stage training, you can change this setting during `sft:train` and reuse the existing cache.
         * `--gradient_accumulation_steps` — Number of gradient accumulation steps.
     * Resolution Configuration
         * `--height` — Video frame height. Omit both `--height` and `--width` for dynamic resolution.
@@ -349,6 +392,7 @@ Set `--dataset_base_path` to the dataset root and `--dataset_metadata_path` to t
 ```
 
 * Set `video` and `input_audio` to the same video file with its full audio track. The script uses the first frame as the conditioning image and skips the corresponding audio.
+* `--silent_on_missing_audio` is enabled by default. If you omit `input_audio` or the video has no readable audio track, the script creates a 48 kHz stereo zero waveform matching the sampled duration. When present, `input_audio` must be a video path. An explicit `null` is unsupported. To disable this fallback, pass `--no-silent_on_missing_audio` during `sft` or `sft:data_process`.
 * Each entry in `prompts` has a matching interval in `time_ranges`, given as `[start, end]` in seconds.
 * `references` (optional) groups reference images by time interval, with up to three images per group. Add `references` to both `--data_file_keys` and `--extra_inputs`. Use `"references": [["ref.png"]]` for one image throughout the video. For multiple groups, provide matching `reference_time_ranges` and add that field to `--extra_inputs`.
 
