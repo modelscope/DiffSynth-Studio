@@ -871,6 +871,8 @@ def model_fn_{series}(
 - model_fn 的参数必须与 denoise loop 中 `cfg_guided_model_fn` 传入的参数完全匹配
 - 不要将 model_fn 放在 Unit 类之前
 - 每个新增功能如果需要在 DiT forward 中传递额外参数，必须在 model_fn 中添加对应参数
+- **dtype/device 由输入侧决定**：model_fn 接收的输入已由 pipeline/Unit 置于 `pipe.torch_dtype`/`pipe.device`，model_fn 与模型不得读 `weight.dtype`/`weight.device` 决定精度/device（详见 diffsynth-model-code 的「dtype 与 device 约定」）
+- **输出 dtype 不做统一规定**：是否升 fp32（如 moss 的 `output.float()`）还是直接返回计算 dtype（z_image/qwen/wan），由目标库数值行为决定，以一致性验证为准
 
 > 📝 完成后：更新渐进式报告 → `skill_work_report/pipeline-report.md`
 

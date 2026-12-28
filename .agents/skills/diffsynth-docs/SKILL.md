@@ -269,17 +269,17 @@ README 末尾有一张覆盖全部模型的表格，**没有**按图像/视频�
 - `README.md` → `## All Supported Models`
 - `README_zh.md` → `## 全部支持的模型`
 
-表格 **8 列**，比文档页的模型总览表多一个位于最前的「基础架构」列：
+表格 **9 列**，比文档页的模型总览表多一个位于最前的「基础架构」列：
 
 ```
-| 基础架构 | 模型 ID | 推理 | 低显存推理 | 全量训练 | 全量训练后验证 | LoRA 训练 | LoRA 训练后验证 |
-| Architecture | Model ID | Inference | Low VRAM Inference | Full Training | Validation After Full Training | LoRA Training | Validation After LoRA Training |
+| 基础架构 | 模型 ID | 推理 | 低显存推理 | 并行推理 | 全量训练 | 全量训练后验证 | LoRA 训练 | LoRA 训练后验证 |
+| Architecture | Model ID | Inference | Low VRAM Inference | Parallel Inference | Full Training | Validation After Full Training | LoRA Training | Validation After LoRA Training |
 ```
 
 **插入位置**：
 - 表格按**基础架构**分块，同一架构的行必须连续，块内顺序与文档页模型总览表一致
 - **架构已在表中**（如新模型基于 LTX-2、Wan 等）→ 把新行插入该架构已有的连续块内
-- **全新架构** → 在表头分隔行下方另起新块，即放到**表格最前面**。架构块按接入时间**由新到旧**排列（当前首块 MiniMax-Music3，末块 Stable Diffusion）
+- **全新架构** → 在表头分隔行下方另起新块，即放到**表格最前面**。架构块按接入时间**由新到旧**排列
 - version_upgrade 同理：插入该架构已有的块内，不要追加到表格末尾
 
 **行内容**：
@@ -314,7 +314,7 @@ README 末尾有一张覆盖全部模型的表格，**没有**按图像/视频�
 3. 中文用全角冒号 `：` 和顿号 `、`；英文用 `:` 和 `,`
 4. 缩进为 4 个空格（嵌在类别项之下）
 
-**该章节顶部的精选快速开始表格不要动。** "快速开始，体验热门和最新模型"下面那张 8 列表格是人工精选的子集（当前只有 MiniMax-H3、ACE-Step、Z-Image、Krea-2），并非每个模型都在内——最新的 MiniMax-Music3 就不在。是否收录由维护者决定，本 skill 不自动添加，如认为该模型值得收录，在向用户报告时提一句即可。
+**该章节顶部的精选快速开始表格不要动。** "快速开始，体验热门和最新模型"下面那张 9 列表格是人工精选的子集，并非每个模型都在内。是否收录由维护者决定，本 skill 不自动添加，如认为该模型值得收录，在向用户报告时提一句即可。
 
 > 📝 完成后：更新渐进式报告 → `skill_work_report/docs-report.md`
 

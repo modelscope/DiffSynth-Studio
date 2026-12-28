@@ -2,7 +2,7 @@
 
 ## 实际案例：ACE-Step vs DiffSynth
 
-### DiffSynth 核心依赖（11 个包）
+### DiffSynth 核心依赖（12 个包）
 
 `pip install -e .` 只安装这些：
 
@@ -18,6 +18,7 @@ ftfy
 pandas
 accelerate
 peft
+entropack>=0.1.7
 ```
 
 ### DiffSynth 可选依赖组
@@ -31,6 +32,8 @@ peft
 | `training` | `deepspeed` | 分布式大规模训练 |
 | `logger` | `tensorboard`、`swanlab`、`wandb` | 训练日志记录器 |
 | `npu` / `npu_aarch64` | `torch-npu` 等 | Ascend NPU 设备 |
+| `controlnet` | `controlnet_aux` | ControlNet 辅助预处理器 |
+| `yue2` | `tiktoken` | YuE2 模型 |
 | `infiniteyou` / `ses` / `nexusgen` | 各自专属包 | 特定模型 |
 | `all` | 除「特定模型依赖」外的全部 | — |
 

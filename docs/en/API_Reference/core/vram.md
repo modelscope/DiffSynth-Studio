@@ -102,7 +102,7 @@ Some tensors must keep their checkpoint native dtype end-to-end, unchanged by a 
 
 Conventions:
 
-* Input boundaries of native-dtype modules perform **lossless upcasts** (e.g. `x.to(weight.dtype)` before bf16 activations enter an fp32 module), and outputs are restored to the caller's dtype.
+* Input boundaries of native-dtype modules perform **lossless upcasts**: save the caller's dtype, then explicitly convert to the module's native computation dtype (e.g. `x = x.to(torch.float32)` before bf16 activations enter an fp32 module), and restore outputs to the caller's dtype. See `LatentUpscaler.forward` in `models/vidu_s3_refiner.py`.
 * The checkpoint dtype is the authoritative dtype; the three layers guarantee it is never rewritten during loading, transfer, or conversion.
 
 Reference implementations: `models/vidu_s3_quant.py` (`ViduInt8Linear` / `ViduW4A8Linear` / `GroupedW4A8Linear`), `models/vidu_s3_dit.py` (`CaptionEmbedding`), `models/vidu_s3_moe_dit.py` (`Router`), `models/vidu_s3_refiner.py` (`LatentUpscaler`).

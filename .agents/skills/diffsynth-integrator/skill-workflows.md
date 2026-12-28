@@ -14,6 +14,7 @@
 | 3 | `diffsynth-pipeline` | Pipeline 接入（每次调用处理一个功能） | — |
 | 3a | `diffsynth-pipeline-lowvram` | 低显存推理脚本 + VRAM 管理配置 | — |
 | 3b | `diffsynth-pipeline-training` | 训练模块接入 + 训练验证 | — |
+| 3c | `diffsynth-parallel-inference` | 并行推理接入 + 并行示例脚本（**可选，默认不做**；蓝图完成后与 training 完成后默认询问抉择） | ✅ 确认轴规划 |
 | 4 | `diffsynth-style` | 代码风格化：统一 pipeline/模型/脚本的代码风格 | — |
 | 5 | `diffsynth-testing` | 全量推理脚本测试 + 结果保存 | ✅ 确认输出质量 |
 | 6 | `diffsynth-docs` | 中英文文档生成 + README 更新 | — |
@@ -429,6 +430,30 @@
 - `plans/pipeline-training-plan.md`
 - `skill_work_report/pipeline-training-report.md`
 - `user_report/pipeline-training-report.md`
+
+---
+
+## Skill 6a: diffsynth-parallel-inference（可选，默认跳过）
+
+**目标**：为已接入模型启用多卡并行推理（SP/CFG/EP/FSDP 四轴，按模型可行性判定），生成 `model_inference_parallel/` 示例脚本。
+
+**触发条件**：本步骤**不在默认编排内**，但在两个时点**默认询问用户抉择**是否启用并行推理：① analysis 蓝图完成后（Skill 1）；② training 完成后（Skill 6）。用户确认要做才执行；也可独立执行。因可能改动 DiT 核心实现，宜在模型前置功能（pipeline/lowvram/training）完成并验证后再做。硬约束：单卡行为不变。
+
+### 步骤概要（详见 diffsynth-parallel-inference/SKILL.md）
+- Step 0: 读取蓝图（含并行可行性分析）/确认单卡基线可复用
+- Step 1: 逐轴可行性判定 + 轴规划（默认 8 卡、CFG+SP 优先、MoE 必接 EP、FSDP 按 96G 显存门槛取舍）→ 用户确认
+- Step 2: 模型侧适配（attention_forward 统一、recipe 声明、不支持场景显式报错、sequence_parallel_disabled、EP mixin）
+- Step 3: pipeline 侧适配（parallel_config 透传、cfg_guided_model_fn、gather_between_blocks、FSDP 配置）
+- Step 4: 生成并行示例脚本（同名对应、首行 torchrun 注释、rank0 保存）
+- Step 5: 验证（改造后单卡 1 次 + 默认并行脚本 1 次 torchrun；并行偏差须归因，不强求逐位一致；不做训练回归）
+- Step 6: 文档登记（Parallel Inference 列）
+- Step 7: 最终验证
+
+### 产出物
+- `examples/{series}/model_inference_parallel/{feature}.py`
+- `plans/parallel-inference-plan.md`
+- `skill_work_report/parallel-inference-report.md`
+- `user_report/parallel-inference-report.md`
 
 ---
 
