@@ -121,12 +121,17 @@ class ImageCropAndResize(DataProcessingOperator):
     def get_height_width(self, image):
         if self.height is None or self.width is None:
             width, height = image.size
+            limit = None
             if width * height > self.max_pixels:
-                scale = (width * height / self.max_pixels) ** 0.5
-                height, width = int(height / scale), int(width / scale)
+                limit = self.max_pixels
             elif self.min_pixels is not None and width * height < self.min_pixels:
-                scale = (width * height / self.min_pixels) ** 0.5
-                height, width = int(height / scale), int(width / scale)
+                limit = self.min_pixels
+            if limit is not None:
+                # Floor the exact scaled lengths before aligning to the grid.
+                height, width = (
+                    math.isqrt(int(height * limit // width)),
+                    math.isqrt(int(width * limit // height)),
+                )
             height = height // self.height_division_factor * self.height_division_factor
             width = width // self.width_division_factor * self.width_division_factor
         else:
