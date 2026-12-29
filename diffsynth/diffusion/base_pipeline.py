@@ -185,13 +185,27 @@ class BasePipeline(torch.nn.Module):
                                     module.onload()
 
 
-    def generate_noise(self, shape, seed=None, rand_device="cpu", rand_torch_dtype=torch.float32, device=None, torch_dtype=None):
-        # Initialize Gaussian noise
+    def _create_noise_generator(self, seed, rand_device, *, create_if_unseeded=False):
         if seed is None and self.parallel_config is not None and parallel_context.get_world_group() is not None:
             seeds = [torch.Generator().seed()]
             dist.broadcast_object_list(seeds, src=0, group=parallel_context.get_world_group())
             seed = seeds[0]
-        generator = None if seed is None else torch.Generator(rand_device).manual_seed(seed)
+        if seed is None and not create_if_unseeded:
+            return None
+        generator = torch.Generator(rand_device)
+        if seed is None:
+            generator.seed()
+        else:
+            generator.manual_seed(seed)
+        return generator
+
+
+    def generate_noise(self, shape, seed=None, rand_device="cpu", rand_torch_dtype=torch.float32, device=None, torch_dtype=None, *, generator=None):
+        # Initialize Gaussian noise
+        if generator is None:
+            generator = self._create_noise_generator(seed, rand_device)
+        else:
+            rand_device = generator.device
         noise = torch.randn(shape, generator=generator, device=rand_device, dtype=rand_torch_dtype)
         noise = noise.to(dtype=torch_dtype or self.torch_dtype, device=device or self.device)
         return noise
@@ -227,12 +241,12 @@ class BasePipeline(torch.nn.Module):
         return base * (1 - mask) + addition * mask
     
     
-    def step(self, scheduler, latents, progress_id, noise_pred, input_latents=None, inpaint_mask=None, **kwargs):
+    def step(self, scheduler, latents, progress_id, noise_pred, input_latents=None, inpaint_mask=None, *, scheduler_kwargs=None, **kwargs):
         timestep = scheduler.timesteps[progress_id]
         if inpaint_mask is not None:
             noise_pred_expected = scheduler.return_to_timestep(scheduler.timesteps[progress_id], latents, input_latents)
             noise_pred = self.blend_with_mask(noise_pred_expected, noise_pred, inpaint_mask)
-        latents_next = scheduler.step(noise_pred, timestep, latents)
+        latents_next = scheduler.step(noise_pred, timestep, latents, **(scheduler_kwargs or {}))
         return latents_next
     
     
