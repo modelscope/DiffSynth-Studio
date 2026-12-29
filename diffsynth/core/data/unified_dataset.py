@@ -79,21 +79,24 @@ class UnifiedDataset(torch.utils.data.Dataset):
             elif subpath.endswith(".pth"):
                 self.cached_data.append(subpath)
     
+    @staticmethod
+    def _read_json_metadata(metadata_path, encoding):
+        with open(metadata_path, "r", encoding=encoding) as f:
+            if metadata_path.endswith(".jsonl"):
+                return [json.loads(line.strip()) for line in f]
+            return json.load(f)
+
     def load_metadata(self, metadata_path):
         if metadata_path is None:
             print("No metadata_path. Searching for cached data files.")
             self.search_for_cached_data_files(self.base_path)
             print(f"{len(self.cached_data)} cached data files found.")
-        elif metadata_path.endswith(".json"):
-            with open(metadata_path, "r") as f:
-                metadata = json.load(f)
-            self.data = metadata
-        elif metadata_path.endswith(".jsonl"):
-            metadata = []
-            with open(metadata_path, 'r') as f:
-                for line in f:
-                    metadata.append(json.loads(line.strip()))
-            self.data = metadata
+        elif metadata_path.endswith((".json", ".jsonl")):
+            try:
+                self.data = self._read_json_metadata(metadata_path, encoding="utf-8-sig")
+            except UnicodeDecodeError:
+                # Preserve legacy files written with the platform default encoding.
+                self.data = self._read_json_metadata(metadata_path, encoding=None)
         else:
             import pandas
             metadata = pandas.read_csv(metadata_path)
