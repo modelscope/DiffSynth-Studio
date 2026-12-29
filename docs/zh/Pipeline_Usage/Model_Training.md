@@ -264,6 +264,7 @@ accelerate launch --config_file examples/qwen_image/model_training/full/accelera
 
 ## 训练注意事项
 
+* 框架支持多任务混合训练，例如使用文生图和图像编辑混合数据集训练 Qwen-Image-2.1，只需在对应的 json/jsonl（csv 格式不允许空置字段）格式元数据中为不同数据样本添加不同的字段即可
 * 数据集的元数据除 `csv` 格式外，还支持 `json`、`jsonl` 格式，关于如何选择最佳的元数据格式，请参考[](../API_Reference/core/data.md#元数据)
 * 通常训练效果与训练步数强相关，与 epoch 数量弱相关，因此我们更推荐使用参数 `--save_steps` 按训练步数间隔来保存模型文件。
 * 当数据量 * `dataset_repeat` 超过 $10^9$ 时，我们观测到数据集的速度明显变慢，这似乎是 `PyTorch` 的 bug，我们尚不确定新版本的 `PyTorch` 是否已经修复了这一问题。

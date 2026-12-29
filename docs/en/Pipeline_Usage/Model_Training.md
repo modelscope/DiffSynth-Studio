@@ -263,6 +263,7 @@ accelerate launch --config_file examples/qwen_image/model_training/full/accelera
 
 ## Training Considerations
 
+* The framework supports multi-task mixed training, for example, training Qwen-Image-2.1 with a mixed dataset of text-to-image and image editing. You only need to add different fields for different data samples in the corresponding `json`/`jsonl` metadata (empty fields are not allowed in `csv` format).
 * In addition to the `csv` format, dataset metadata also supports `json` and `jsonl` formats. For how to choose the best metadata format, please refer to [../API_Reference/core/data.md#metadata](../API_Reference/core/data.md#metadata)
 * Training effectiveness is usually strongly correlated with training steps and weakly correlated with epoch count. Therefore, we recommend using the `--save_steps` parameter to save model files at training step intervals.
 * When data volume * `dataset_repeat` exceeds $10^9$, we observed that the dataset speed becomes significantly slower, which seems to be a `PyTorch` bug. We are not sure if newer versions of `PyTorch` have fixed this issue.
