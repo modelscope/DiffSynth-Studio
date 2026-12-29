@@ -144,7 +144,7 @@ class ViduS3AvatarStreamingPipeline(ViduS3AvatarPipeline):
         inputs["chunk_id"] += 1
         inputs["last_frame"] = frames[-1:]
         inputs["last_lr_frame"] = self.vae_output_to_image(frames[-1], pattern="C H W")
-        return self.vae_output_to_video(frames.cpu(), pattern="T C H W")
+        return self.vae_output_to_video(frames, pattern="T C H W")
 
     def denoise_backbone(self, inputs_shared, inputs_posi, inputs_nega, progress_bar_cmd=None):
         for unit in self.backbone_units:
