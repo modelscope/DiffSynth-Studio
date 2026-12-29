@@ -41,7 +41,7 @@
 
 > 目前本项目的开发人员有限，大部分工作由 [Artiprocher](https://github.com/Artiprocher) 和 [mi804](https://github.com/mi804) 负责，因此新功能的开发进展会比较缓慢，issue 的回复和解决速度有限，我们对此感到非常抱歉，请各位开发者理解。
 
-- **2026年12月28日** **Day-0 支持**正式版 MAGI-2（482B 总参数 / 约 27B 激活 MoE）！单阶段蒸馏生成，16 步去噪、无 CFG，支持文生音视频、首帧图生音视频和参考素材生音视频（参考图/视频/音频），并提供低显存推理与 8 卡并行推理。详情请参考[文档](/docs/zh/Model_Details/MAGI-2.md)和[示例代码](/examples/magi2/)。
+- **2026年12月29日** **Day-0 支持**正式版 MAGI-2（482B 总参数 / 约 27B 激活 MoE）！单阶段蒸馏生成，16 步去噪、无 CFG，支持文生音视频、首帧图生音视频和参考素材生音视频（参考图/视频/音频），并提供低显存推理与 8 卡并行推理。详情请参考[文档](/docs/zh/Model_Details/MAGI-2.md)和[示例代码](/examples/magi2/)。
 
 - **2026年12月29日** 我们开源了 [Vidu-S3-VTuber](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-VTuber)，基于 Vidu-S3 Avatar-Mini 的 pose-driven in-context control LoRA：用人体 pose 视频控制数字人生成，让首帧人像按 pose 运动，并由音频驱动口型。支持整段与流式推理，并提供低显存推理与 LoRA 训练。详见[模型卡片](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-VTuber)和[示例代码](/examples/vidu_s3/model_inference/Vidu-S3-VTuber.py)。
 
