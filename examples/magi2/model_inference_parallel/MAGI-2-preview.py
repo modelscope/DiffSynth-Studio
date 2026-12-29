@@ -8,7 +8,7 @@ os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 import torch
 from PIL import Image
-from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
+from diffsynth.pipelines.magi2_preview import Magi2PreviewPipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
 from diffsynth.core.distributed import ParallelConfig, SequenceParallelConfig, ExpertParallelConfig, CFGParallelConfig
 from modelscope import dataset_snapshot_download
@@ -20,7 +20,7 @@ vram_config = {
     "computation_dtype": torch.bfloat16, "computation_device": "cuda",
     "pin_memory": True,
 }
-pipe = Magi2Pipeline.from_pretrained(
+pipe = Magi2PreviewPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
     device="cuda",
     model_configs=[

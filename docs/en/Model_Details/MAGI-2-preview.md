@@ -23,7 +23,7 @@ import os
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 import torch
-from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
+from diffsynth.pipelines.magi2_preview import Magi2PreviewPipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
 from modelscope import dataset_snapshot_download
 
@@ -34,7 +34,7 @@ vram_config = {
     "computation_dtype": torch.bfloat16, "computation_device": "cuda",
     "pin_memory": True,
 }
-pipe = Magi2Pipeline.from_pretrained(
+pipe = Magi2PreviewPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
     device="cuda",
     model_configs=[
@@ -68,9 +68,9 @@ write_video_audio(video, audio, "video_MAGI-2-preview-T2AV.mp4", fps=fps, audio_
 
 ## Model Inference
 
-The model is loaded via `Magi2Pipeline.from_pretrained`, see [Loading Models](../Pipeline_Usage/Model_Inference.md#loading-models) for details.
+The model is loaded via `Magi2PreviewPipeline.from_pretrained`, see [Loading Models](../Pipeline_Usage/Model_Inference.md#loading-models) for details.
 
-The input parameters for `Magi2Pipeline` inference include:
+The input parameters for `Magi2PreviewPipeline` inference include:
 
 * `prompt`: Prompt describing the video content and audio. JSON-structured prompts are supported (automatically rendered into compact Markdown before encoding).
 * `negative_prompt`: Negative prompt, defaults to `""`, which uses the built-in default negative prompt (covering visuals, audio and speech).

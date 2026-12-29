@@ -20,7 +20,7 @@ from ..models.wan_video_vae import WanVideoVAE38
 from ..utils.data.audio import resample_waveform
 
 
-class Magi2Pipeline(BasePipeline):
+class Magi2PreviewPipeline(BasePipeline):
 
     def __init__(self, device=get_device_type(), torch_dtype=torch.bfloat16):
         super().__init__(device=device, torch_dtype=torch_dtype, height_division_factor=16, width_division_factor=16)
@@ -82,7 +82,7 @@ class Magi2Pipeline(BasePipeline):
         vram_limit: float = None,
         parallel_config=None
     ):
-        pipe = Magi2Pipeline(device=device, torch_dtype=torch_dtype)
+        pipe = Magi2PreviewPipeline(device=device, torch_dtype=torch_dtype)
         model_pool = pipe.download_and_load_models(model_configs, vram_limit, parallel_config=parallel_config)
         pipe.dit = model_pool.fetch_model("magi2_preview_dit")
         pipe.refiner_dit = model_pool.fetch_model("magi2_refiner_dit")
@@ -226,7 +226,7 @@ class Magi2Unit_ShapeChecker(PipelineUnit):
     def __init__(self):
         super().__init__(input_params=("height", "width"), output_params=("height", "width"))
 
-    def process(self, pipe: Magi2Pipeline, height, width):
+    def process(self, pipe: Magi2PreviewPipeline, height, width):
         height, width = pipe.check_resize_height_width(height, width)
         return {"height": height, "width": width}
 
@@ -265,7 +265,7 @@ class Magi2Unit_ReferenceImageEmbedder(PipelineUnit):
         canvas.paste(resized, ((tw - target_w) // 2, (th - target_h) // 2))
         return canvas
 
-    def preprocess_image(self, pipe: Magi2Pipeline, image, height, width):
+    def preprocess_image(self, pipe: Magi2PreviewPipeline, image, height, width):
         image = self.load_image(image)
         max_length = max(height, width)
         if image.width > image.height:
@@ -283,11 +283,11 @@ class Magi2Unit_ReferenceImageEmbedder(PipelineUnit):
         pixels = (2.0 * pixels - 1.0).permute(2, 0, 1).unsqueeze(0)
         return pixels.to(device=pipe.device, dtype=pipe.torch_dtype).unsqueeze(2)[:, :3]
 
-    def encode_image(self, pipe: Magi2Pipeline, image, height, width):
+    def encode_image(self, pipe: Magi2PreviewPipeline, image, height, width):
         pixels = self.preprocess_image(pipe, image, height, width)
         return pipe.vae.encode([pixels[0]], device=pipe.device)[0].unsqueeze(0)
 
-    def process(self, pipe: Magi2Pipeline, inputs_shared, inputs_posi, inputs_nega):
+    def process(self, pipe: Magi2PreviewPipeline, inputs_shared, inputs_posi, inputs_nega):
         images = self.parse_reference_images(inputs_shared.get("reference_images"))
         if not images:
             return inputs_shared, inputs_posi, inputs_nega
@@ -519,7 +519,7 @@ class Magi2Unit_PromptNormalizer(PipelineUnit):
             pass
         return prompt
 
-    def process(self, pipe: Magi2Pipeline, inputs_shared, inputs_posi, inputs_nega):
+    def process(self, pipe: Magi2PreviewPipeline, inputs_shared, inputs_posi, inputs_nega):
         prompt = inputs_posi.get("prompt")
         if prompt is not None:
             if inputs_shared.get("ref_image_ids") is not None:
@@ -543,7 +543,7 @@ class Magi2Unit_PromptEmbedder(PipelineUnit):
             onload_model_names=("text_encoder",)
         )
 
-    def encode_prompt(self, pipe: Magi2Pipeline, prompt):
+    def encode_prompt(self, pipe: Magi2PreviewPipeline, prompt):
         inputs = pipe.tokenizer(
             [prompt],
             return_tensors="pt",
@@ -553,7 +553,7 @@ class Magi2Unit_PromptEmbedder(PipelineUnit):
         ).to(pipe.device)
         return pipe.text_encoder(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"]).to(pipe.torch_dtype)
 
-    def process(self, pipe: Magi2Pipeline, prompt):
+    def process(self, pipe: Magi2PreviewPipeline, prompt):
         if prompt is None:
             return {}
         pipe.load_models_to_device(self.onload_model_names)
@@ -566,7 +566,7 @@ class Magi2Unit_FigureTokenPooler(PipelineUnit):
         super().__init__(take_over=True, input_params=("ref_image_ids",), output_params=("special_token_embeds",))
 
     @staticmethod
-    def get_target_token_indices(pipe: Magi2Pipeline, prompt, target_str):
+    def get_target_token_indices(pipe: Magi2PreviewPipeline, prompt, target_str):
         if not target_str:
             return None
         inputs = pipe.tokenizer(
@@ -590,7 +590,7 @@ class Magi2Unit_FigureTokenPooler(PipelineUnit):
                 indices.append(index)
         return indices
 
-    def get_special_token(self, pipe: Magi2Pipeline, prompt, figure_ids, text_feature):
+    def get_special_token(self, pipe: Magi2PreviewPipeline, prompt, figure_ids, text_feature):
         embeddings = []
         for figure_id in figure_ids.reshape(-1).tolist():
             indices = self.get_target_token_indices(pipe, prompt, f"<Figure {int(figure_id)}>")
@@ -600,7 +600,7 @@ class Magi2Unit_FigureTokenPooler(PipelineUnit):
                 embeddings.append(torch.zeros(text_feature.shape[-1], device=text_feature.device, dtype=text_feature.dtype))
         return torch.stack(embeddings, dim=0)
 
-    def process(self, pipe: Magi2Pipeline, inputs_shared, inputs_posi, inputs_nega):
+    def process(self, pipe: Magi2PreviewPipeline, inputs_shared, inputs_posi, inputs_nega):
         figure_ids = inputs_shared.get("ref_image_ids")
         prompt_embeds = inputs_posi.get("prompt_embeds")
         if figure_ids is None or prompt_embeds is None:
@@ -619,7 +619,7 @@ class Magi2Unit_NoiseInitializer(PipelineUnit):
     def __init__(self):
         super().__init__(input_params=("height", "width", "seconds", "seed", "rand_device"), output_params=("noise", "audio_noise"))
 
-    def process(self, pipe: Magi2Pipeline, height, width, seconds, seed, rand_device):
+    def process(self, pipe: Magi2PreviewPipeline, height, width, seconds, seed, rand_device):
         video_frame_length = round(seconds * pipe.fps * 2)
         video_latent_t = (video_frame_length - 1) // self._VAE_STRIDE_T + 1
         audio_latent_l = round(seconds * pipe.audio_latent_fps)
@@ -632,7 +632,7 @@ class Magi2Unit_InputEmbedder(PipelineUnit):
     def __init__(self):
         super().__init__(input_params=("noise", "audio_noise"), output_params=("latents", "audio_latents", "input_latents"))
 
-    def process(self, pipe: Magi2Pipeline, noise, audio_noise):
+    def process(self, pipe: Magi2PreviewPipeline, noise, audio_noise):
         return {"latents": noise, "audio_latents": audio_noise, "input_latents": None}
 
 
@@ -676,7 +676,7 @@ class Magi2Unit_PackedSequenceBuilder(PipelineUnit):
         return [int(ref_image_feat_len[0, k, 0]) * int(ref_image_feat_len[0, k, 1]) for k in range(ref_image_feat_len.shape[1])]
 
     def process(
-        self, pipe: Magi2Pipeline, latents, audio_latents, prompt_embeds,
+        self, pipe: Magi2PreviewPipeline, latents, audio_latents, prompt_embeds,
         ref_image_feat=None, special_token_embeds=None, ref_image_feat_len=None
     ):
         if latents is None or audio_latents is None or prompt_embeds is None:
@@ -875,7 +875,7 @@ class Magi2Unit_RefinerPreparer(PipelineUnit):
             sigmas = torch.cat([sigmas, sigmas.new_zeros([1])])
         return torch.flip(sigmas, (0,)) if flip else sigmas
 
-    def process(self, pipe: Magi2Pipeline, latents, refiner_height, refiner_width, refiner_noise_value, seed, rand_device):
+    def process(self, pipe: Magi2PreviewPipeline, latents, refiner_height, refiner_width, refiner_noise_value, seed, rand_device):
         if latents is None:
             return {}
         refiner_height = refiner_height // self._VAE_STRIDE * self._VAE_STRIDE
@@ -1050,7 +1050,7 @@ class Magi2Unit_RefinerSequenceBuilder(PipelineUnit):
             sparse_load=False
         )
 
-    def process(self, pipe: Magi2Pipeline, refiner_latents, prompt_embeds):
+    def process(self, pipe: Magi2PreviewPipeline, refiner_latents, prompt_embeds):
         if refiner_latents is None or prompt_embeds is None:
             return {}
         _, video_channel, t, h, w = refiner_latents.shape

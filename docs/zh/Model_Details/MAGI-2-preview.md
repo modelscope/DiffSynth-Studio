@@ -23,7 +23,7 @@ import os
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 import torch
-from diffsynth.pipelines.magi2 import Magi2Pipeline, ModelConfig
+from diffsynth.pipelines.magi2_preview import Magi2PreviewPipeline, ModelConfig
 from diffsynth.utils.data.audio_video import write_video_audio
 from modelscope import dataset_snapshot_download
 
@@ -34,7 +34,7 @@ vram_config = {
     "computation_dtype": torch.bfloat16, "computation_device": "cuda",
     "pin_memory": True,
 }
-pipe = Magi2Pipeline.from_pretrained(
+pipe = Magi2PreviewPipeline.from_pretrained(
     torch_dtype=torch.bfloat16,
     device="cuda",
     model_configs=[
@@ -68,9 +68,9 @@ write_video_audio(video, audio, "video_MAGI-2-preview-T2AV.mp4", fps=fps, audio_
 
 ## 模型推理
 
-模型通过 `Magi2Pipeline.from_pretrained` 加载，详见[加载模型](../Pipeline_Usage/Model_Inference.md#加载模型)。
+模型通过 `Magi2PreviewPipeline.from_pretrained` 加载，详见[加载模型](../Pipeline_Usage/Model_Inference.md#加载模型)。
 
-`Magi2Pipeline` 推理的输入参数包括：
+`Magi2PreviewPipeline` 推理的输入参数包括：
 
 * `prompt`: 提示词，描述视频画面与音频内容，支持 JSON 结构化提示词（自动渲染为紧凑 Markdown 后编码）。
 * `negative_prompt`: 负向提示词，默认为 `""`，使用内置的默认负向提示词（覆盖画面、音频与语音）。
