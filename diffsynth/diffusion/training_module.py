@@ -1,4 +1,4 @@
-import torch, json, os, inspect
+import torch, json, os, inspect, warnings
 from ..core import ModelConfig, load_state_dict, QuantizeConfig
 from ..core.quant import MixedQuantizeConfig
 from ..utils.controlnet import ControlNetInput
@@ -464,6 +464,9 @@ class DiffusionTrainingModule(torch.nn.Module):
         )
         controlnet_inputs = {}
         for extra_input in extra_inputs:
+            if extra_input not in data:
+                warnings.warn(f"Extra input `{extra_input}` is not found in data and will be ignored.")
+                continue
             for prefix, name in controlnet_keys_map:
                 if extra_input.startswith(prefix):
                     if name not in controlnet_inputs:
