@@ -294,10 +294,8 @@ class MovaAudioVideoUnit_PromptEmbedder(PipelineUnit):
         )
         ids = ids.to(pipe.device)
         mask = mask.to(pipe.device)
-        seq_lens = mask.gt(0).sum(dim=1).long()
         prompt_emb = pipe.text_encoder(ids, mask)
-        for i, v in enumerate(seq_lens):
-            prompt_emb[:, v:] = 0
+        prompt_emb.masked_fill_(mask.unsqueeze(-1) == 0, 0)
         return prompt_emb
 
     def process(self, pipe: MovaAudioVideoPipeline, prompt) -> dict:

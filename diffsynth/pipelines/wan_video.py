@@ -472,10 +472,8 @@ class WanVideoUnit_PromptEmbedder(PipelineUnit):
         ids, mask = pipe.tokenizer(prompt, return_mask=True, add_special_tokens=True)
         ids = ids.to(pipe.device)
         mask = mask.to(pipe.device)
-        seq_lens = mask.gt(0).sum(dim=1).long()
         prompt_emb = pipe.text_encoder(ids, mask)
-        for i, v in enumerate(seq_lens):
-            prompt_emb[:, v:] = 0
+        prompt_emb.masked_fill_(mask.unsqueeze(-1) == 0, 0)
         return prompt_emb
 
     def process(self, pipe: WanVideoPipeline, prompt, positive) -> dict:
@@ -757,10 +755,8 @@ class WanVideoUnit_VAP(PipelineUnit):
         ids, mask = pipe.tokenizer(prompt, return_mask=True, add_special_tokens=True)
         ids = ids.to(pipe.device)
         mask = mask.to(pipe.device)
-        seq_lens = mask.gt(0).sum(dim=1).long()
         prompt_emb = pipe.text_encoder(ids, mask)
-        for i, v in enumerate(seq_lens):
-            prompt_emb[:, v:] = 0
+        prompt_emb.masked_fill_(mask.unsqueeze(-1) == 0, 0)
         return prompt_emb
 
     def process(self, pipe: WanVideoPipeline, inputs_shared, inputs_posi, inputs_nega):
