@@ -41,6 +41,8 @@ See also:
 
 > Currently, the development personnel of this project are limited, with most of the work handled by [Artiprocher](https://github.com/Artiprocher) and [mi804](https://github.com/mi804). Therefore, the progress of new feature development will be relatively slow, and the speed of responding to and resolving issues is limited. We apologize for this and ask developers to understand.
 
+- **December 28, 2026** **Day-0 support** for the formal MAGI-2 (482B total / ~27B activated MoE)! Single-stage distilled generation with 16 steps and no CFG, supporting text-to-audio-video, first-frame image-to-audio-video, and reference-to-audio-video (reference images/videos/audio), with low VRAM and 8-GPU parallel inference. For details, please refer to the [documentation](/docs/en/Model_Details/MAGI-2.md) and [example code](/examples/magi2/).
+
 - **December 29, 2026** We open-source [Vidu-S3-VTuber](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-VTuber), pose-driven in-context control LoRAs for Vidu-S3 Avatar-Mini that animate a portrait first frame with the motion of a human pose video, with audio-driven lip sync. Both whole-clip and streaming inference are supported, together with low VRAM inference and LoRA training. See the [model card](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-VTuber) and [example code](/examples/vidu_s3/model_inference/Vidu-S3-VTuber.py).
 
 - **December 22, 2026** We updated the "Training a Text-to-Image Model from Scratch" article in the Research Tutorial section. This technical article helps you train a 1B text-to-image model at extremely low cost, with very concise and easy-to-understand code; universities and enterprises are fully capable of reproducing the training of this model. Please refer to the [documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Research_Tutorial/train_from_scratch.html), [example code](/examples/train_from_scratch/), and [model](https://modelscope.cn/models/DiffSynth-Studio/AAAImageModel).
@@ -50,8 +52,6 @@ See also:
 - **December 10, 2026**: Ideogram 4.6 open-sourced. Support includes text-to-image and image editing inference, low VRAM inference, full training, and LoRA training for the BF16, FP8, and NF4 checkpoints. For details, please refer to the [documentation](/docs/en/Model_Details/Ideogram-4.6.md) and [example code](/examples/ideogram4_6/).
 
 - **December 10, 2026** We provide [losslessly pruned and EntroPack-quantized models](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack) for Vidu-S3, together with KV-cache compression support, drastically reducing inference VRAM: the full 10-second Avatar / Editing examples run efficiently in as little as **12 GB**, and generate faster than the original weights. See the [model card](https://modelscope.cn/models/DiffSynth-Studio/Vidu-S3-EntroPack) and [example code](/examples/vidu_s3/).
-
-- **December 29, 2026** We add support for the formal MAGI-2 (482B total / ~27B activated MoE) in the MAGI-2 series: single-stage distilled generation with 16 steps and no CFG, supporting text-to-audio-video, first-frame image-to-audio-video, and reference-to-audio-video (reference images/videos/audio), with low VRAM and 8-GPU parallel inference. For details, please refer to the [documentation](/docs/en/Model_Details/MAGI-2.md) and [example code](/examples/magi2/).
 
 - **December 8, 2026** Vidu-S3 open-sourced, welcome a new member to the video model family! Support includes audio-driven portrait animation (Avatar) and reference-image-guided video editing (Editing), with low VRAM inference and training support for Mini models. For details, please refer to the [documentation](/docs/en/Model_Details/Vidu-S3.md) and [example code](/examples/vidu_s3/).
 
@@ -410,6 +410,7 @@ Model overview:
 - Video generation
     - Vidu-S3: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/Vidu-S3.html), [Example code](/examples/vidu_s3/)
     - MAGI-2: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/MAGI-2.html), [Example code](/examples/magi2/)
+    - MAGI-2-preview: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/MAGI-2.html), [Example code](/examples/magi2/)
     - MiniMax-H3: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/MiniMax-H3.html), [Example code](/examples/minimax_h3/)
     - LingBot-Video: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/LingBot-Video.html), [Example code](/examples/lingbot_video/)
     - LTX-2: [Documentation](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/LTX-2.html), [Example code](/examples/ltx2/)

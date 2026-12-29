@@ -28,7 +28,7 @@ pipe = Magi2Pipeline.from_pretrained(
         ModelConfig(model_id="earlab/EAR_VAE", origin_file_pattern="pretrained_weight/ear_vae_44k.pyt", download_source="huggingface", computation_dtype=torch.float32, pin_memory=True),
         ModelConfig(model_id="Wan-AI/Wan2.2-TI2V-5B", origin_file_pattern="Wan2.2_VAE.pth", computation_dtype=torch.float32, pin_memory=True),
     ],
-    vram_limit=max(0, torch.cuda.mem_get_info("cuda")[1] / 2**30 - 32),
+    vram_limit=max(0, torch.cuda.mem_get_info("cuda")[1] / 2**30 - 32),  # reduce vram_limit if OOM
     parallel_config=ParallelConfig(sequence=SequenceParallelConfig(backend="ulysses"), expert=ExpertParallelConfig(ep_size=8)),
 )
 rank = torch.distributed.get_rank()

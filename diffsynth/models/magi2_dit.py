@@ -73,11 +73,6 @@ class ModelConfig:
     moe_config: MoEConfig = field(default_factory=MoEConfig)
 
 
-# ---------------------------------------------------------------------------
-# Building blocks
-# ---------------------------------------------------------------------------
-
-
 class ForwardContext:
     """This rank's rows of one forward. Inside the layers the rows are sorted by modality (video, audio, text), so a
     per-modality weight applies to a contiguous slice; ``sizes`` are the slice lengths. The first ``valid`` rows of
@@ -174,11 +169,6 @@ def apply_rope(x: torch.Tensor, rope: torch.Tensor) -> torch.Tensor:
     return torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin, rest], -1).bfloat16()
 
 
-# ---------------------------------------------------------------------------
-# Attention
-# ---------------------------------------------------------------------------
-
-
 def attention_with_sinks(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, sinks: torch.Tensor, valid: int) -> torch.Tensor:
     # torch SDPA flash backend (online softmax, O(n) memory) + LSE sink correction,
     # the same path magi2_preview uses; no full score matrix and no query chunking.
@@ -254,11 +244,6 @@ class Attention(DtypeGuardMixin, nn.Module):
             q, k, v, q_pattern="b s n d", k_pattern="b s n d", v_pattern="b s n d",
             out_pattern="b s n d", customized_attention_forward=local_attn,
         )
-
-
-# ---------------------------------------------------------------------------
-# MLPs
-# ---------------------------------------------------------------------------
 
 
 class MLP(nn.Module):
@@ -399,11 +384,6 @@ class MoELayer(nn.Module):
         return routed + (shared + self.modality_down_proj(specific, ctx.sizes))
 
 
-# ---------------------------------------------------------------------------
-# Layer
-# ---------------------------------------------------------------------------
-
-
 class HyperConnection(DtypeGuardMixin, nn.Module):
     """mHC around one branch: the ``n`` residual streams are mixed into the branch input (pre), and the branch output
     is spread back over them while the streams mix (post, res). One fp32 linear of the RMS-normalized streams gives
@@ -464,11 +444,6 @@ class TransformerLayer(nn.Module):
         h_post, h_res, inp = self.mhc_mlp(s, ctx)
         s = HyperConnection.post(s, self.mlp(inp, ctx), h_post, h_res)
         return s.reshape(x.shape[0], -1)
-
-
-# ---------------------------------------------------------------------------
-# Adapters
-# ---------------------------------------------------------------------------
 
 
 def _freq_bands(num_bands: int, device: torch.device) -> torch.Tensor:
@@ -547,11 +522,6 @@ class PostAdapter(nn.Module):
             y = linear(rms_norm(x[rows], None, [], 1e-6, torch.float32))
             out[rows, : linear.out_features] = y
         return out
-
-
-# ---------------------------------------------------------------------------
-# Model
-# ---------------------------------------------------------------------------
 
 
 @sequence_parallel_recipe(

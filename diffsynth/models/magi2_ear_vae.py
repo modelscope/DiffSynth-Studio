@@ -45,10 +45,6 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 # ``torch.nn.utils.parametrizations.weight_norm`` names its parameters differently and cannot load them.
 from torch.nn.utils import weight_norm
 
-# ---------------------------------------------------------------------------
-# Convolutional encoder / decoder (Oobleck)
-# ---------------------------------------------------------------------------
-
 
 def WNConv1d(*args, **kwargs) -> nn.Module:
     return weight_norm(nn.Conv1d(*args, **kwargs))
@@ -148,11 +144,6 @@ class OobleckDecoder(nn.Module):
 
     def forward(self, x):
         return self.layers(x)
-
-
-# ---------------------------------------------------------------------------
-# Latent transformer
-# ---------------------------------------------------------------------------
 
 
 class RotaryEmbedding(nn.Module):
@@ -278,11 +269,6 @@ class ContinuousTransformer(nn.Module):
         for layer in self.layers:
             x = layer(x, rotary_pos_emb)
         return x
-
-
-# ---------------------------------------------------------------------------
-# The VAE
-# ---------------------------------------------------------------------------
 
 
 class EAR_VAE(nn.Module):

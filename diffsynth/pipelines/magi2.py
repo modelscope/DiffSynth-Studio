@@ -1,5 +1,4 @@
-import hashlib
-import math
+import hashlib, math
 from collections.abc import Sequence
 from typing import Any
 
@@ -302,7 +301,7 @@ class Magi2Unit_PromptEmbedder(PipelineUnit):
         visual = processor.video_processor
         max_frames = min(cls.QWEN_MAX_VIDEO_FRAMES, visual.max_frames)
         fps = min(cls.QWEN_VIDEO_FPS, (max_frames - 1) / seconds)
-        count = max(2, min(max_frames, round(seconds * fps)))
+        count = max(2, min(max_frames, math.ceil(seconds * fps)))
         width, height = frames[0].size
         height, width = smart_resize(
             num_frames=count, height=height, width=width,
