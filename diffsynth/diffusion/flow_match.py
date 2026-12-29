@@ -5,7 +5,7 @@ from typing_extensions import Literal
 
 class FlowMatchScheduler():
 
-    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Ideogram4.6", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo", "HiUni", "Ming-Image", "MAGI-2", "Vidu-S3", "ACE-Music"] = "FLUX.1"):
+    def __init__(self, template: Literal["FLUX.1", "Wan", "Qwen-Image", "FLUX.2", "FLUX.3", "Z-Image", "LTX-2", "Qwen-Image-Lightning", "ERNIE-Image", "MOSS-Image", "ACE-Step", "Ideogram4", "Ideogram4.6", "Krea-2", "Boogu", "MiniMax-H3", "MiniMax-H3-Pi", "MiniMax-H3-Image", "MiniMax-Music3", "LingBot-Video", "SenseNova-U1", "YuE2", "Fibo", "HiUni", "Ming-Image", "MAGI-2-preview", "MAGI-2", "Vidu-S3", "ACE-Music"] = "FLUX.1"):
         self.set_timesteps_fn = {
             "FLUX.1": FlowMatchScheduler.set_timesteps_flux,
             "Wan": FlowMatchScheduler.set_timesteps_wan,
@@ -33,6 +33,7 @@ class FlowMatchScheduler():
             "Fibo": FlowMatchScheduler.set_timesteps_fibo,
             "HiUni": FlowMatchScheduler.set_timesteps_hiuni,
             "Ming-Image": FlowMatchScheduler.set_timesteps_ming_image,
+            "MAGI-2-preview": FlowMatchScheduler.set_timesteps_magi2_preview,
             "MAGI-2": FlowMatchScheduler.set_timesteps_magi2,
             "Vidu-S3": FlowMatchScheduler.set_timesteps_vidu_s3,
             "ACE-Music": FlowMatchScheduler.set_timesteps_ace_music,
@@ -479,7 +480,7 @@ class FlowMatchScheduler():
         return sigmas, timesteps
 
     @staticmethod
-    def set_timesteps_magi2(num_inference_steps=100, denoising_strength=1.0, shift=7.0):
+    def set_timesteps_magi2_preview(num_inference_steps=100, denoising_strength=1.0, shift=7.0):
         num_train_timesteps = 1000
         alphas = np.linspace(1, 1 / num_train_timesteps, num_train_timesteps)[::-1].copy()
         train_sigmas = torch.from_numpy(1.0 - alphas).to(dtype=torch.float32)
@@ -491,6 +492,14 @@ class FlowMatchScheduler():
         # Timesteps are truncated to int from the float64 sigmas, before the float32 cast.
         timesteps = torch.from_numpy(sigmas * num_train_timesteps).to(dtype=torch.int64)
         sigmas = torch.from_numpy(sigmas.astype(np.float32))
+        return sigmas, timesteps
+
+    @staticmethod
+    def set_timesteps_magi2(num_inference_steps=16, denoising_strength=1.0, shift=7.0):
+        num_train_timesteps = 1000
+        sigmas = torch.linspace(denoising_strength, 0.0, num_inference_steps + 1, dtype=torch.float32)[:-1]
+        sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)
+        timesteps = sigmas * num_train_timesteps
         return sigmas, timesteps
 
     @staticmethod

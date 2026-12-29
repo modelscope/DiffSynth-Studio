@@ -24,9 +24,9 @@ class Magi2PreviewPipeline(BasePipeline):
 
     def __init__(self, device=get_device_type(), torch_dtype=torch.bfloat16):
         super().__init__(device=device, torch_dtype=torch_dtype, height_division_factor=16, width_division_factor=16)
-        self.scheduler = FlowMatchScheduler("MAGI-2")
-        self.scheduler_audio = FlowMatchScheduler("MAGI-2")
-        self.scheduler_refiner = FlowMatchScheduler("MAGI-2")
+        self.scheduler = FlowMatchScheduler("MAGI-2-preview")
+        self.scheduler_audio = FlowMatchScheduler("MAGI-2-preview")
+        self.scheduler_refiner = FlowMatchScheduler("MAGI-2-preview")
         self.text_encoder: Magi2TextEncoder = None
         self.dit: Magi2PreviewDiT = None
         self.refiner_dit: Magi2RefinerDiT = None

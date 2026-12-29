@@ -93,16 +93,49 @@ class Magi2TextEncoder(DtypeGuardMixin, torch.nn.Module):
             "model.visual.rotary_pos_emb.original_inv_freq",
         )
 
-    def _ensure_fp32_rope(self):
-        # .to(bf16) casts the inv_freq buffer and shifts rope angles; rebuild it in fp32.
+    def _ensure_fp32_rope(self, device):
+        # VRAM management moves wrapped layers, not the rotary buffers.
         rotary = self.model.language_model.rotary_emb
-        if rotary.inv_freq.dtype == torch.float32:
-            return
-        from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
-        init_fn = rotary.compute_default_rope_parameters if rotary.rope_type == "default" else ROPE_INIT_FUNCTIONS[rotary.rope_type]
-        inv_freq, rotary.attention_scaling = init_fn(self.config.text_config, rotary.inv_freq.device)
-        rotary.inv_freq = inv_freq
-        rotary.original_inv_freq = inv_freq.clone()
+        if rotary.inv_freq.dtype != torch.float32:
+            from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+            init_fn = rotary.compute_default_rope_parameters if rotary.rope_type == "default" else ROPE_INIT_FUNCTIONS[rotary.rope_type]
+            inv_freq, rotary.attention_scaling = init_fn(self.config.text_config, device)
+            rotary.inv_freq = inv_freq
+            rotary.original_inv_freq = inv_freq.clone()
+        rotary.to(device=device)
+
+    def get_reference_features(self, pixels, grid, kind):
+        self.model.visual.rotary_pos_emb.to(device=pixels.device)
+        return getattr(self.model, f"get_{kind}_features")(pixels, grid, return_dict=True).pooler_output[0]
+
+    def embed(self, inputs):
+        # Run the vision tower one reference at a time; HF would batch them all
+        # and keep every reference's features through each layer.
+        self.model.rope_deltas = None
+        model, ids = self.model, inputs["input_ids"]
+        embeds = model.get_input_embeddings()(ids)
+        for kind, key in (("image", "pixel_values"), ("video", "pixel_values_videos")):
+            if key not in inputs:
+                continue
+            grid_thw = inputs[f"{kind}_grid_thw"]
+            patches = grid_thw.prod(-1)
+            slots = (
+                (ids[0] == getattr(model.config, f"{kind}_token_id"))
+                .nonzero(as_tuple=True)[0]
+                .split((patches // model.visual.spatial_merge_size**2).tolist())
+            )
+            for pixels, grid, at in zip(inputs[key].split(patches.tolist()), grid_thw.split(1), slots):
+                features = self.get_reference_features(pixels.to(ids.device), grid, kind)
+                embeds[0, at] = features.to(embeds.dtype)
+        positions = model.compute_3d_position_ids(
+            input_ids=ids,
+            inputs_embeds=embeds,
+            image_grid_thw=inputs.get("image_grid_thw"),
+            video_grid_thw=inputs.get("video_grid_thw"),
+            attention_mask=inputs["attention_mask"],
+            mm_token_type_ids=inputs.get("mm_token_type_ids"),
+        )
+        return embeds, positions
 
     def _prepare_conv1d(self):
         # Qwen3.5 reads `conv1d.weight` directly instead of calling the module, so its
@@ -125,7 +158,7 @@ class Magi2TextEncoder(DtypeGuardMixin, torch.nn.Module):
         mm_token_type_ids: Optional[torch.Tensor] = None,
         output_hidden_states=True,
     ):
-        self._ensure_fp32_rope()
+        self._ensure_fp32_rope((input_ids if input_ids is not None else inputs_embeds).device)
         self._prepare_conv1d()
         # RoPE deltas are a generation cache, not state shared between chats.
         self.model.rope_deltas = None
