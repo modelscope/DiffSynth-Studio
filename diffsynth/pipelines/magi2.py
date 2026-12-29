@@ -1,1116 +1,684 @@
-import itertools, json, math
+import hashlib, math
+from collections.abc import Sequence
+from typing import Any
+
 import numpy as np
 import torch
-import torch.nn.functional as F
-from einops import rearrange
 from PIL import Image, ImageOps
-from tqdm import tqdm
+from tqdm.auto import tqdm
+from transformers import AutoProcessor
+from transformers.video_utils import VideoMetadata
 
 from ..core import ModelConfig
 from ..core.device.npu_compatible_device import get_device_type
 from ..core.distributed import parallel_context
 from ..diffusion import FlowMatchScheduler
 from ..diffusion.base_pipeline import BasePipeline, PipelineUnit
-from ..models.magi2_preview_dit import Magi2PreviewDiT, Modality, VarlenHandler, sinusoidal_embedding_1d
-from ..models.magi2_refiner_dit import Magi2RefinerDiT, FFAHandler, VarlenHandler as RefinerVarlenHandler
-from ..models.magi2_text_encoder import Magi2TextEncoder, insert_cjk_split
-from ..models.magi2_turbo_vaed import Magi2TurboVAED
-from ..models.magi2_audio_vae import Magi2AudioVAE
-from ..models.wan_video_vae import WanVideoVAE38
-from ..utils.data.audio import resample_waveform
+from ..models.magi2_dit import AUDIO, TEXT, VIDEO
+from ..models.magi2_ear_vae import AudioVAE
+from ..models.magi2_text_encoder import FEATURE_LAYER
+from ..utils.data.audio import convert_to_stereo, resample_waveform
 
 
 class Magi2Pipeline(BasePipeline):
-
     def __init__(self, device=get_device_type(), torch_dtype=torch.bfloat16):
         super().__init__(device=device, torch_dtype=torch_dtype, height_division_factor=16, width_division_factor=16)
         self.scheduler = FlowMatchScheduler("MAGI-2")
         self.scheduler_audio = FlowMatchScheduler("MAGI-2")
-        self.scheduler_refiner = FlowMatchScheduler("MAGI-2")
-        self.text_encoder: Magi2TextEncoder = None
-        self.dit: Magi2PreviewDiT = None
-        self.refiner_dit: Magi2RefinerDiT = None
-        self.turbo_vae: Magi2TurboVAED = None
-        self.audio_vae: Magi2AudioVAE = None
-        self.vae: WanVideoVAE38 = None
-        self.tokenizer = None
+        self.dit = None
+        self.text_encoder = None
+        self.processor = None
+        self.turbo_vae = None
+        self.audio_vae = None
+        self.audio_codec = None
+        self.wan_vae = None
         self.in_iteration_models = ("dit",)
-        self.in_iteration_models_refiner = ("refiner_dit",)
         self.units = [
             Magi2Unit_ShapeChecker(),
-            Magi2Unit_ReferenceImageEmbedder(),
-            Magi2Unit_PromptNormalizer(),
+            Magi2Unit_ParseReferences(),
             Magi2Unit_PromptEmbedder(),
-            Magi2Unit_FigureTokenPooler(),
             Magi2Unit_NoiseInitializer(),
             Magi2Unit_InputEmbedder(),
-            Magi2Unit_PackedSequenceBuilder()
+            Magi2Unit_FirstFrameEmbedder(),
+            Magi2Unit_ReferenceEncoder(),
+            Magi2Unit_PackedSequenceBuilder(),
         ]
-        self.refiner_units = [Magi2Unit_RefinerPreparer(), Magi2Unit_RefinerSequenceBuilder()]
         self.model_fn = model_fn_magi2
-        self.model_fn_refiner = model_fn_magi2_refiner
-        self.compilable_models = ["dit", "refiner_dit"]
-        self.default_negative_prompt = (
-            "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, "
-            "overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly "
-            "drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy "
-            "background, three legs, many people in the background, walking backwards"
-            ", low quality, worst quality, poor quality, noise, background noise, hiss, hum, buzz, crackle, static, "
-            "compression artifacts, MP3 artifacts, digital clipping, distortion, muffled, muddy, unclear, echo, reverb, "
-            "room echo, over-reverberated, hollow sound, distant, washed out, harsh, shrill, piercing, grating, tinny, "
-            "thin sound, boomy, bass-heavy, flat EQ, over-compressed, abrupt cut, jarring transition, sudden silence, "
-            "looping artifact, music, instrumental, sirens, alarms, crowd noise, unrelated sound effects, chaotic, "
-            "disorganized, messy, cheap sound"
-            ", emotionless, flat delivery, deadpan, lifeless, apathetic, robotic, mechanical, monotone, flat intonation, "
-            "undynamic, boring, reading from a script, AI voice, synthetic, text-to-speech, TTS, insincere, fake emotion, "
-            "exaggerated, overly dramatic, melodramatic, cheesy, cringey, hesitant, unconfident, tired, weak voice, "
-            "stuttering, stammering, mumbling, slurred speech, mispronounced, bad articulation, lisp, vocal fry, creaky "
-            "voice, mouth clicks, lip smacks, wet mouth sounds, heavy breathing, audible inhales, plosives, p-pops, "
-            "coughing, clearing throat, sneezing, speaking too fast, rushed, speaking too slow, dragged out, unnatural "
-            "pauses, awkward silence, choppy, disconnected, multiple speakers, two voices, background talking, out of tune, "
-            "off-key, autotune artifacts"
-        )
-        self.fps = 12.5
-        self.audio_latent_fps = 25.0
 
     @staticmethod
     def from_pretrained(
         torch_dtype: torch.dtype = torch.bfloat16,
         device: str = get_device_type(),
         model_configs: list[ModelConfig] = [],
-        tokenizer_config: ModelConfig = ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="text_encoder/"),
+        processor_config: ModelConfig = ModelConfig(model_id="Qwen/Qwen3.5-27B", origin_file_pattern="./"),
+        audio_stats_config: ModelConfig = ModelConfig(model_id="sand-ai/MAGI-2", origin_file_pattern="audio_latent_stats.safetensors"),
         vram_limit: float = None,
-        parallel_config=None
+        parallel_config=None,
     ):
+        if parallel_config is not None and parallel_config.cfg_enabled:
+            raise ValueError("MAGI-2 does not use CFG parallelism")
+
         pipe = Magi2Pipeline(device=device, torch_dtype=torch_dtype)
         model_pool = pipe.download_and_load_models(model_configs, vram_limit, parallel_config=parallel_config)
-        pipe.dit = model_pool.fetch_model("magi2_preview_dit")
-        pipe.refiner_dit = model_pool.fetch_model("magi2_refiner_dit")
+
+        pipe.dit = model_pool.fetch_model("magi2_dit")
         pipe.text_encoder = model_pool.fetch_model("magi2_text_encoder")
         pipe.turbo_vae = model_pool.fetch_model("magi2_turbo_vaed")
-        pipe.audio_vae = model_pool.fetch_model("magi2_audio_vae")
-        pipe.vae = model_pool.fetch_model("wan_video_vae")
-        if tokenizer_config is not None:
-            tokenizer_config.download_if_necessary()
-            from transformers import AutoTokenizer
-            pipe.tokenizer = AutoTokenizer.from_pretrained(tokenizer_config.path, padding_side="right")
-            insert_cjk_split(pipe.tokenizer)
+        pipe.audio_vae = model_pool.fetch_model("magi2_ear_vae")
+        pipe.wan_vae = model_pool.fetch_model("wan_video_vae")
+
+        processor_config.download_if_necessary()
+        pipe.processor = AutoProcessor.from_pretrained(processor_config.path, local_files_only=True)
+
+        audio_stats_config.download_if_necessary()
+        pipe.audio_codec = AudioVAE(pipe.audio_vae, audio_stats_config.path)
+
         pipe.vram_management_enabled = pipe.check_vram_management_state()
         return pipe
-
-    def _cfg_merged_model_fn(self, model_fn, cfg_scale, inputs_shared, inputs_posi, inputs_nega, **inputs_others):
-        keys = ("prompt_embeds", "packed", "ref_image_feat", "special_token_embeds")
-        merged = {k: [inputs_posi.get(k), inputs_nega.get(k)] for k in keys}
-        noise_pred_posi, noise_pred_nega = model_fn_magi2_merged(**merged, **inputs_shared, **inputs_others)
-        return self._combine_cfg(noise_pred_posi, noise_pred_nega, cfg_scale)
-
-    def denoise_preview(self, inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd=tqdm, cfg_merge=False):
-        self.load_models_to_device(self.in_iteration_models)
-        models = {name: getattr(self, name) for name in self.in_iteration_models}
-        mergeable = cfg_merge and (video_cfg_scale != 1.0 or audio_cfg_scale != 1.0) and parallel_context.get_cfg_group() is None
-        cfg_func = self._cfg_merged_model_fn if mergeable else self.cfg_guided_model_fn
-        for progress_id, timestep in enumerate(progress_bar_cmd(self.scheduler.timesteps)):
-            timestep = timestep.unsqueeze(0).to(device=self.device)
-            inputs_model = {
-                **inputs_shared,
-                "latents": inputs_shared["latents"].to(self.torch_dtype),
-                "audio_latents": inputs_shared["audio_latents"].to(self.torch_dtype),
-            }
-            video_pred, audio_pred = cfg_func(
-                self.model_fn, (video_cfg_scale, audio_cfg_scale),
-                inputs_model, inputs_posi, inputs_nega,
-                **models, timestep=timestep, progress_id=progress_id
-            )
-            inputs_shared["latents"] = self.step(self.scheduler, inputs_shared["latents"], progress_id=progress_id, noise_pred=video_pred)
-            inputs_shared["audio_latents"] = self.step(
-                self.scheduler_audio, inputs_shared["audio_latents"], progress_id=progress_id, noise_pred=audio_pred
-            )
-        return inputs_shared
-
-    def denoise_refiner(self, inputs_shared, inputs_posi, inputs_nega, refiner_cfg_scale, progress_bar_cmd=tqdm):
-        self.load_models_to_device(self.in_iteration_models_refiner)
-        models = {name: getattr(self, name) for name in self.in_iteration_models_refiner}
-        for progress_id, timestep in enumerate(progress_bar_cmd(self.scheduler_refiner.timesteps)):
-            timestep = timestep.unsqueeze(0).to(device=self.device)
-            inputs_model = {**inputs_shared, "refiner_latents": inputs_shared["refiner_latents"].to(self.torch_dtype),}
-            video_pred = self.cfg_guided_model_fn(
-                self.model_fn_refiner, refiner_cfg_scale,
-                inputs_model, inputs_posi, inputs_nega,
-                **models, timestep=timestep, progress_id=progress_id
-            )
-            inputs_shared["refiner_latents"] = self.step(
-                self.scheduler_refiner, inputs_shared["refiner_latents"], progress_id=progress_id, noise_pred=video_pred
-            )
-        return inputs_shared
-
-    def decode_audio(self, audio_latents):
-        # The audio VAE computes fp32 (computation_dtype=float32 in its ModelConfig).
-        waveform = self.audio_vae.decode(audio_latents.squeeze(0).T.to(torch.float32))
-        # Time-stretch 512 -> 441 to output 44.1kHz audio.
-        return resample_waveform(waveform.squeeze(0).float(), 512, 441).cpu()
 
     @torch.no_grad()
     def __call__(
         self,
-        # Prompt
         prompt: str,
-        negative_prompt: str = "",
-        video_cfg_scale: float = 5.0,
-        audio_cfg_scale: float = 7.0,
-        # Shape
-        height: int = 512,
-        width: int = 896,
-        seconds: float = 10.0,  # Only 10s is supported by the model.
-        # Randomness
-        seed: int = None,
-        rand_device: str = "cpu",
-        # Steps
-        num_inference_steps: int = 100,
-        shift: float = 7.0,
+        height: int = 720,
+        width: int = 1280,
+        fps: float = 25.0,
+        seconds: float = 10.0,
+        seed: int = 42,
+        num_inference_steps: int = 16,
+        first_frame=None,
+        reference_groups=None,
         progress_bar_cmd=tqdm,
-        # Image to Video
-        reference_images: list[Image.Image] = None,
-        use_ref_for_uncond: bool = False,
-        # Refiner
-        use_refiner: bool = False,
-        refiner_height: int = 1088,
-        refiner_width: int = 1920,
-        refiner_num_inference_steps: int = 5,
-        refiner_shift: float = 5.0,
-        refiner_cfg_scale: float = 2.0,
-        refiner_noise_value: int = 220,
-        cfg_merge: bool = False,
     ):
-        # Scheduler
-        self.scheduler.set_timesteps(num_inference_steps, shift=shift)
-        self.scheduler_audio.set_timesteps(num_inference_steps, shift=shift)
-        # For seperate_cfg: unit_runner uses this to decide whether to encode the negative prompt.
-        cfg_scale = max(video_cfg_scale, audio_cfg_scale, refiner_cfg_scale) if use_refiner else max(video_cfg_scale, audio_cfg_scale)
+        """Generate a joint video + audio sample in one pass (no CFG, no refiner).
 
-        # Parameters
-        inputs_posi = {"prompt": prompt}
-        inputs_nega = {"negative_prompt": negative_prompt}
-        inputs_shared = {
-            "cfg_scale": cfg_scale,
-            "video_cfg_scale": video_cfg_scale, "audio_cfg_scale": audio_cfg_scale,
-            "height": height, "width": width, "seconds": seconds,
-            "seed": seed, "rand_device": rand_device,
-            "reference_images": reference_images, "use_ref_for_uncond": use_ref_for_uncond,
-            "refiner_height": refiner_height, "refiner_width": refiner_width, "refiner_noise_value": refiner_noise_value,
-        }
+        `height` and `width` are the output canvas in pixels; each must be a
+        positive multiple of 16. The latent grid is (height//16, width//16).
 
+        `fps` is the output frame rate, either 25.0 or 12.5. At 25 fps one extra
+        copy of the last decoded frame is appended so the clip reaches `seconds`;
+        at 12.5 fps no tail frame is added. `seconds` is the requested clip length.
+        The video latent count is snapped to 1 + 4k and the audio latent count to
+        ceil(clip_seconds * 44100 / 1024), so the returned clip may be slightly
+        longer than requested.
+
+        `first_frame` (I2AV) is an optional PIL image used as the clean first
+        frame. It is center-cropped to the canvas aspect ratio, lanczos-resized,
+        VAE-encoded, and held at diffusion time 0 for every denoising step. Pass
+        None for pure text-to-audio-video.
+
+        `reference_groups` (R2AV) is an optional list of dicts in request order;
+        the prompt refers to them as ref_1, ref_2, ... Each entry is one of:
+
+            {"type": "image",       "image": PIL.Image}
+            {"type": "video",       "video": list[PIL.Image]}   # silent
+            {"type": "audio",       "audio": Tensor[C, T], "sample_rate": int}
+            {"type": "video_audio", "video": list[PIL.Image],
+                                    "audio": Tensor[C, T], "sample_rate": int}
+
+        Input contract: `video` frame lists must ALREADY be sampled at 12.5 fps
+        (the reference-video rate); the pipeline never resamples their frame rate
+        and re-samples them only for the Qwen vision tower. `audio` is a
+        floating-point tensor of shape [C, T] with C in {1, 2}; `sample_rate` is
+        its rate in Hz and is resampled to the audio VAE rate internally. A
+        `video_audio` entry shares one ref_N slot between its frames and its
+        soundtrack; align the two before passing them in. Reference images are
+        fit into the nearest aspect bucket on black; reference videos are resized
+        to the latent grid. Limits: at most 50 images, 10 videos, 10 standalone
+        audios; each video/standalone audio runs 2-30 s, at most 60 s of either in
+        all. All media must be loaded in memory by the caller; the pipeline does
+        not read file paths. Pass None for generation without references.
+
+        Returns (video, audio): video is a list of PIL images, audio is a
+        [2, samples] float32 tensor at 44.1 kHz.
+        """
+        self.scheduler.set_timesteps(num_inference_steps, shift=7.0)
+        self.scheduler_audio.set_timesteps(num_inference_steps, shift=3.0)
+        inputs_shared = dict(
+            cfg_scale=1.0, height=height, width=width, fps=fps, seconds=seconds,
+            seed=seed, first_frame=first_frame, reference_groups=reference_groups,
+        )
+        inputs_posi, inputs_nega = {"prompt": prompt}, {}
         for unit in self.units:
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
 
-        # Denoise
-        inputs_shared = self.denoise_preview(inputs_shared, inputs_posi, inputs_nega, video_cfg_scale, audio_cfg_scale, progress_bar_cmd, cfg_merge=cfg_merge)
-        # Refine
-        if use_refiner:
-            self.scheduler_refiner.set_timesteps(refiner_num_inference_steps, shift=refiner_shift)
-            for unit in self.refiner_units:
-                inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
-            inputs_shared = self.denoise_refiner(inputs_shared, inputs_posi, inputs_nega, refiner_cfg_scale, progress_bar_cmd)
-            inputs_shared["latents"] = inputs_shared["refiner_latents"]
-
-        # Decode
+        self.load_models_to_device(self.in_iteration_models)
+        models = {name: getattr(self, name) for name in self.in_iteration_models}
+        for step_id, timestep in enumerate(progress_bar_cmd(self.scheduler.timesteps)):
+            audio_ts = self.scheduler_audio.timesteps[step_id]
+            video_velocity, audio_velocity = self.cfg_guided_model_fn(
+                self.model_fn, 1.0, inputs_shared, inputs_posi, inputs_nega,
+                **models, timestep=timestep, audio_timestep=audio_ts,
+            )
+            latents = self.step(self.scheduler, inputs_shared["latents"], step_id, video_velocity)
+            inputs_shared["latents"] = Magi2Unit_FirstFrameEmbedder.hold(latents, inputs_shared["first_frame_latents"])
+            inputs_shared["audio_latents"] = self.step(self.scheduler_audio, inputs_shared["audio_latents"], step_id, audio_velocity)
         self.load_models_to_device(["turbo_vae"])
-        video = self.turbo_vae.decode(inputs_shared["latents"].to(dtype=self.torch_dtype))
-        video = self.vae_output_to_video(video.float())
+        video = self.decode_video(inputs_shared["latents"], inputs_shared["tail_frames"])
         self.load_models_to_device(["audio_vae"])
-        audio = self.decode_audio(inputs_shared["audio_latents"])
+        audio = self.output_audio_format_check(self.audio_codec.decode(inputs_shared["audio_latents"]))
         self.load_models_to_device([])
-        return video, audio, self.fps * (2 if use_refiner else 1)
+        return video, audio
+
+    def decode_video(self, latents, tail_frames):
+        video = self.turbo_vae.decode(latents[None].to(dtype=self.torch_dtype))
+        frames = self.vae_output_to_video(video, min_value=-1, max_value=1)
+        return frames + [frames[-1]] * tail_frames
 
 
 class Magi2Unit_ShapeChecker(PipelineUnit):
-    def __init__(self):
-        super().__init__(input_params=("height", "width"), output_params=("height", "width"))
-
-    def process(self, pipe: Magi2Pipeline, height, width):
-        height, width = pipe.check_resize_height_width(height, width)
-        return {"height": height, "width": width}
-
-
-class Magi2Unit_ReferenceImageEmbedder(PipelineUnit):
-    _VAE_SCALE_FACTOR = 32
+    _SIZES = {
+        "540p": {"16:9": (896, 512), "9:16": (512, 896), "4:3": (832, 624), "3:4": (624, 832), "1:1": (720, 720), "21:9": (1120, 480)},
+        "720p": {"16:9": (1280, 720), "9:16": (720, 1280), "4:3": (1120, 832), "3:4": (832, 1120), "1:1": (960, 960), "21:9": (1472, 640)},
+    }
 
     def __init__(self):
-        super().__init__(
-            take_over=True,
-            input_params=("reference_images", "height", "width", "use_ref_for_uncond"),
-            output_params=("ref_image_feat", "ref_image_feat_len", "ref_image_ids"),
-            onload_model_names=("vae",)
-        )
+        super().__init__(input_params=("height", "width", "fps", "seconds"), output_params=("grid", "audio_len", "tail_frames"))
 
-    @staticmethod
-    def parse_reference_images(images):
-        if images is None:
+    def process(self, pipe, height, width, fps, seconds):
+        for name, size in (("height", height), ("width", width)):
+            if not isinstance(size, int) or size <= 0 or size % 16:
+                raise ValueError(f"{name} must be a positive multiple of 16, got {size!r}")
+        if fps not in (25.0, 12.5):
+            raise ValueError("MAGI-2 supports 25 or 12.5 fps")
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("seconds must be positive and finite")
+        frames = seconds * fps
+        if math.isclose(frames, round(frames), rel_tol=0.0, abs_tol=1e-6):
+            frames = round(frames)
+        tail = int(fps == 25.0)
+        video_len = max(1, math.ceil((frames - 1 - tail) / 4) + 1)
+        clip_seconds = (1 + 4 * (video_len - 1) + tail) / fps
+        audio_len = max(1, math.ceil(clip_seconds * 44100 / 1024))
+        return {"grid": (video_len, height // 16, width // 16), "audio_len": audio_len, "tail_frames": tail}
+
+
+class Magi2Unit_ParseReferences(PipelineUnit):
+    def __init__(self):
+        super().__init__(input_params=("reference_groups",), output_params=("reference_groups", "reference_split"))
+
+    REFERENCE_VIDEO_FPS = 12.5
+    MAX_REFERENCE_SECONDS = 30.0
+    CLIP_SECONDS, TOTAL_SECONDS, SECONDS_SLACK = (2.0, 30.0), 60.0, 0.1
+    REFERENCE_KEYS = {
+        "image": {"type", "image"},
+        "video": {"type", "video"},
+        "audio": {"type", "audio", "sample_rate"},
+        "video_audio": {"type", "video", "audio", "sample_rate"},
+    }
+
+    @classmethod
+    def parse_groups(cls, groups):
+        if groups is None:
             return []
-        if not isinstance(images, (list, tuple)):
-            images = [images]
-        return [img for img in images if img is not None]
+        if not isinstance(groups, list):
+            raise TypeError("reference_groups must be a list of media dictionaries")
+        for index, group in enumerate(groups, 1):
+            if not isinstance(group, dict) or not isinstance(group.get("type"), str):
+                raise TypeError(f"reference {index} must be a dictionary with a media type")
+            keys = cls.REFERENCE_KEYS.get(group["type"])
+            if keys is None or group.keys() != keys:
+                raise ValueError(f"invalid fields for reference {index}: {group['type']}")
+            if "image" in group and not isinstance(group["image"], Image.Image):
+                raise TypeError(f"reference {index} image must be a PIL image")
+            if "video" in group:
+                frames = group["video"]
+                if not isinstance(frames, list) or not frames or not all(isinstance(frame, Image.Image) for frame in frames):
+                    raise TypeError(f"reference {index} video must be a non-empty list of PIL images at 12.5 fps")
+            if "audio" in group:
+                waveform, rate = group["audio"], group["sample_rate"]
+                if not isinstance(waveform, torch.Tensor) or waveform.ndim != 2 or waveform.shape[0] not in (1, 2) or not waveform.shape[1] or not waveform.is_floating_point():
+                    raise TypeError(f"reference {index} audio must be a non-empty float tensor [1 or 2, samples]")
+                if type(rate) is not int or rate <= 0:
+                    raise ValueError(f"reference {index} sample_rate must be a positive integer")
+        return groups
 
     @staticmethod
-    def load_image(image):
-        return ImageOps.exif_transpose(image).convert("RGB")
+    def split_groups(groups):
+        images, videos, audios, parents = [], [], [], []
+        for group in groups:
+            if "image" in group:
+                images.append(group["image"])
+            elif "video" in group:
+                videos.append(group["video"])
+            if "audio" in group:
+                audios.append((group["audio"], group["sample_rate"]))
+                parents.append(len(videos) - 1 if "video" in group else -1)
+        return images, videos, audios, parents
 
-    @staticmethod
-    def resizepad(image, th, tw):
-        w, h = image.size
-        scale = min(tw / w, th / h)
-        target_w = max(1, int(round(w * scale)))
-        target_h = max(1, int(round(h * scale)))
-        resized = image.convert("RGB").resize((target_w, target_h), resample=Image.Resampling.LANCZOS)
-        canvas = Image.new("RGB", (tw, th), (255, 255, 255))
-        canvas.paste(resized, ((tw - target_w) // 2, (th - target_h) // 2))
-        return canvas
+    @classmethod
+    def _check_limits(cls, images, videos, audios, parents):
+        standalone = [waveform.shape[-1] / rate for (waveform, rate), parent in zip(audios, parents) if parent == -1]
+        for name, items, limit in (("images", images, 50), ("videos", videos, 10), ("standalone audios", standalone, 10)):
+            if len(items) > limit:
+                raise ValueError(f"at most {limit} reference {name}, got {len(items)}")
+        low, high = cls.CLIP_SECONDS
+        for name, durations in (("videos", [len(frames) / cls.REFERENCE_VIDEO_FPS for frames in videos]), ("standalone audios", standalone)):
+            if any(not low - cls.SECONDS_SLACK <= s <= high + cls.SECONDS_SLACK for s in durations):
+                raise ValueError(f"reference {name} must run {low:g}-{high:g} seconds each")
+            if sum(durations) > cls.TOTAL_SECONDS + cls.SECONDS_SLACK * len(durations):
+                raise ValueError(f"reference {name} must run at most {cls.TOTAL_SECONDS:g} seconds in all")
 
-    def preprocess_image(self, pipe: Magi2Pipeline, image, height, width):
-        image = self.load_image(image)
-        max_length = max(height, width)
-        if image.width > image.height:
-            target_w = max_length
-            target_h = int(image.height * max_length / image.width)
-        else:
-            target_h = max_length
-            target_w = int(image.width * max_length / image.height)
-        image = self.resizepad(image, target_h, target_w)
-        target_h = target_h // self._VAE_SCALE_FACTOR * self._VAE_SCALE_FACTOR
-        target_w = target_w // self._VAE_SCALE_FACTOR * self._VAE_SCALE_FACTOR
-        if image.size != (target_w, target_h):
-            image = image.resize((target_w, target_h), resample=Image.Resampling.LANCZOS)
-        pixels = torch.from_numpy(np.array(image, dtype=np.float32) / 255.0)
-        pixels = (2.0 * pixels - 1.0).permute(2, 0, 1).unsqueeze(0)
-        return pixels.to(device=pipe.device, dtype=pipe.torch_dtype).unsqueeze(2)[:, :3]
-
-    def encode_image(self, pipe: Magi2Pipeline, image, height, width):
-        pixels = self.preprocess_image(pipe, image, height, width)
-        return pipe.vae.encode([pixels[0]], device=pipe.device)[0].unsqueeze(0)
-
-    def process(self, pipe: Magi2Pipeline, inputs_shared, inputs_posi, inputs_nega):
-        images = self.parse_reference_images(inputs_shared.get("reference_images"))
-        if not images:
-            return inputs_shared, inputs_posi, inputs_nega
-        pipe.load_models_to_device(self.onload_model_names)
-        height, width = inputs_shared["height"], inputs_shared["width"]
-        feats = [self.encode_image(pipe, img, height, width) for img in images]
-        figure_ids = list(range(1, len(feats) + 1))
-        patches, feat_len = [], []
-        for f in feats:
-            _, _, _, h_k, w_k = f.shape
-            patches.append(rearrange(f[0], "c t h w -> (t h w) c"))
-            feat_len.append([h_k, w_k])
-        ref_image_feat = torch.cat(patches, dim=0)
-        inputs_shared["ref_image_feat_len"] = torch.tensor([feat_len], dtype=torch.long)
-        inputs_shared["ref_image_ids"] = torch.tensor([figure_ids], dtype=torch.long)
-        inputs_posi["ref_image_feat"] = ref_image_feat
-        inputs_nega["ref_image_feat"] = ref_image_feat if inputs_shared.get("use_ref_for_uncond", False) else torch.zeros_like(ref_image_feat)
-        return inputs_shared, inputs_posi, inputs_nega
-
-
-class Magi2Unit_PromptNormalizer(PipelineUnit):
-    _REFERENCE_HINT = "The first frame refers to <Figure 1>"
-
-    def __init__(self):
-        super().__init__(
-            take_over=True,
-            input_params=("prompt", "negative_prompt", "ref_image_ids"),
-            output_params=("prompt", "negative_prompt")
-        )
-
-    def ensure_figure_tokens(self, prompt):
-        if "<Figure 1>" in prompt:
-            return prompt
-        try:
-            prompt_obj = json.loads(prompt)
-            if not isinstance(prompt_obj, dict):
-                raise ValueError("prompt JSON is not an object")
-            prompt_obj["reference_layer"] = [self._REFERENCE_HINT]
-            return json.dumps(prompt_obj, ensure_ascii=False)
-        except (json.JSONDecodeError, TypeError, ValueError):
-            return prompt + "reference_layer:" + self._REFERENCE_HINT
-
-    def json_to_compact_markdown(self, raw_json):
-        def strip_empty(obj):
-            if isinstance(obj, dict):
-                return {
-                    key: value
-                    for key, value in ((key, strip_empty(value)) for key, value in obj.items())
-                    if value is not None and value != [] and value != {}
-                }
-            if isinstance(obj, list):
-                return [strip_empty(value) for value in obj if value is not None]
-            return obj
-
-        def one_line(value):
-            if value is None:
-                return ""
-            if not isinstance(value, str):
-                value = str(value)
-            return " ".join(value.split())
-
-        def as_dict(value):
-            return value if isinstance(value, dict) else {}
-
-        def as_list(value):
-            if value is None:
-                return []
-            return value if isinstance(value, list) else [value]
-
-        def pick(values, keys):
-            return [(key, values[key]) for key in keys if key in values and values[key] not in (None, [], {})]
-
-        if isinstance(raw_json, str):
-            obj = json.loads(raw_json.strip())
-        else:
-            obj = raw_json
-
-        obj = strip_empty(obj)
-        if not isinstance(obj, dict) or "global_layer" not in obj:
-            return (raw_json if isinstance(raw_json, str) else json.dumps(raw_json, ensure_ascii=False))
-
-        global_layer = as_dict(obj.get("global_layer"))
-        dynamic_layer = as_dict(obj.get("dynamic_layer"))
-        reference_layer = obj.get("reference_layer", [])
-
-        lines = []
-        context = one_line(global_layer.get("context"))
-        description = one_line(global_layer.get("description"))
-        if context or description:
-            lines.append(f"context: {context}" if context else "context")
-            if description:
-                lines.append(description)
-
-        aesthetics = as_dict(global_layer.get("aesthetics"))
-        aesthetic_parts = []
-        for label, key in (
-            ("style", "style"),
-            ("mood", "mood_atmosphere"),
-            ("color", "color_scheme")
-        ):
-            value = one_line(aesthetics.get(key))
-            if value:
-                aesthetic_parts.append(f"{label}={value}")
-        if aesthetic_parts:
-            lines.append("aesthetics: " + "; ".join(aesthetic_parts))
-
-        audio = as_dict(global_layer.get("audio_baseline"))
-        dialogue = as_dict(audio.get("dialogue"))
-        audio_parts = []
-        language = one_line(dialogue.get("language"))
-        speakers = as_list(dialogue.get("speaker_tags"))
-        ambience = one_line(audio.get("ambience"))
-        if language:
-            audio_parts.append(f"language={language}")
-        if speakers:
-            audio_parts.append("speakers=" + ",".join(map(one_line, speakers)))
-        if ambience:
-            audio_parts.append(f"ambience={ambience}")
-        if audio_parts:
-            lines.append("audio: " + "; ".join(audio_parts))
-
-        subjects = global_layer.get("alive_subjects_static")
-        if isinstance(subjects, list) and subjects:
-            lines.append("subjects:")
-            for subject in subjects:
-                if not isinstance(subject, dict):
-                    continue
-                sid = one_line(subject.get("subject_id"))
-                desc = one_line(subject.get("description"))
-                position = one_line(subject.get("position"))
-                orientation = one_line(subject.get("orientation"))
-                attrs = []
-                for key, value in pick(
-                    as_dict(subject.get("visual_attributes")),
-                    ["gender", "age_group", "ethnicity", "clothing", "appearance_details"]
-                ):
-                    value = one_line(value)
-                    if value:
-                        attrs.append(f"{key}={value}")
-                row = " - " + " | ".join([part for part in [sid, desc] if part])
-                extra = "; ".join([part for part in [position, orientation] if part])
-                if extra:
-                    row += f" ({extra})"
-                if attrs:
-                    row += " :: " + "; ".join(attrs)
-                lines.append(row)
-
-        objects = global_layer.get("objects_static")
-        if isinstance(objects, list) and objects:
-            lines.append("objects:")
-            for obj_item in objects:
-                if not isinstance(obj_item, dict):
-                    continue
-                oid = one_line(obj_item.get("object_id"))
-                desc = one_line(obj_item.get("description"))
-                shape = one_line(obj_item.get("shape_and_color"))
-                position = one_line(obj_item.get("position"))
-                row = " - " + " | ".join([part for part in [oid, desc] if part])
-                details = "; ".join([part for part in [shape, position] if part])
-                if details:
-                    row += " :: " + details
-                lines.append(row)
-
-        segments = dynamic_layer.get("timeline_segments")
-        if isinstance(segments, list) and segments:
-            lines.append("timeline:")
-            for segment in segments:
-                if not isinstance(segment, dict):
-                    continue
-                basic = as_dict(segment.get("segment_basic_info"))
-                timestamp = one_line(basic.get("timestamp_range"))
-                desc = one_line(basic.get("segment_description"))
-                head = f" - {timestamp}" if timestamp else " -"
-                if desc:
-                    head += f" {desc}"
-                lines.append(head.rstrip())
-
-                segment_audio = as_dict(segment.get("audio"))
-                for dialogue_line in segment_audio.get("dialogue_lines", []) or []:
-                    if not isinstance(dialogue_line, dict):
-                        continue
-                    speaker = one_line(dialogue_line.get("speaker"))
-                    text = one_line(dialogue_line.get("text"))
-                    timestamp = one_line(dialogue_line.get("timestamp"))
-                    if text:
-                        prefix = (
-                            f"   - dialogue {speaker}: " if speaker else "   - dialogue: "
-                        )
-                        line = prefix + text
-                        if timestamp:
-                            line += f" ({timestamp})"
-                        lines.append(line)
-
-                for alive in segment.get("alive_subjects", []) or []:
-                    if not isinstance(alive, dict):
-                        continue
-                    sid = one_line(alive.get("subject_id"))
-                    action = as_dict(alive.get("action"))
-                    parts = [
-                        one_line(action.get("primary_action")),
-                        one_line(action.get("interaction")),
-                        one_line(action.get("facial_expression"))
-                    ]
-                    parts = [part for part in parts if part]
-                    if parts:
-                        lines.append(f"   - action {sid}: " + "; ".join(parts))
-
-                for obj_item in segment.get("objects", []) or []:
-                    if not isinstance(obj_item, dict):
-                        continue
-                    oid = one_line(obj_item.get("object_id"))
-                    state = as_dict(obj_item.get("dynamic_state"))
-                    parts = [one_line(state.get("state_change")), one_line(state.get("motion_detail"))]
-                    parts = [part for part in parts if part]
-                    if parts:
-                        lines.append(f"   - objects {oid}: " + "; ".join(parts))
-
-        if isinstance(reference_layer, list):
-            lines.extend(str(line) for line in reference_layer if str(line).strip())
-
-        return "\n".join(line for line in lines if line.strip())
-
-    def normalize_prompt(self, prompt):
-        try:
-            parsed_json = json.loads(prompt)
-            if isinstance(parsed_json, (dict, list)):
-                return self.json_to_compact_markdown(prompt)
-        except (json.JSONDecodeError, TypeError):
-            pass
-        return prompt
-
-    def process(self, pipe: Magi2Pipeline, inputs_shared, inputs_posi, inputs_nega):
-        prompt = inputs_posi.get("prompt")
-        if prompt is not None:
-            if inputs_shared.get("ref_image_ids") is not None:
-                prompt = self.ensure_figure_tokens(prompt)
-            inputs_posi["prompt"] = self.normalize_prompt(prompt)
-        negative_prompt = inputs_nega.get("negative_prompt")
-        if negative_prompt is not None:
-            inputs_nega["negative_prompt"] = self.normalize_prompt(negative_prompt)
-        return inputs_shared, inputs_posi, inputs_nega
+    def process(self, pipe, reference_groups):
+        groups = self.parse_groups(reference_groups)
+        images, videos, audios, parents = self.split_groups(groups)
+        self._check_limits(images, videos, audios, parents)
+        return {"reference_groups": groups, "reference_split": (images, videos, audios, parents)}
 
 
 class Magi2Unit_PromptEmbedder(PipelineUnit):
-    _MAX_LENGTH = 7000
-
     def __init__(self):
         super().__init__(
-            seperate_cfg=True,
-            input_params_posi={"prompt": "prompt"},
-            input_params_nega={"prompt": "negative_prompt"},
-            output_params=("prompt_embeds",),
-            onload_model_names=("text_encoder",)
+            seperate_cfg=True, input_params=("reference_groups",),
+            input_params_posi={"prompt": "prompt"}, input_params_nega={},
+            output_params=("prompt_embeds",), onload_model_names=("text_encoder",),
         )
 
-    def encode_prompt(self, pipe: Magi2Pipeline, prompt):
-        inputs = pipe.tokenizer(
-            [prompt],
-            return_tensors="pt",
-            padding="longest",
-            max_length=self._MAX_LENGTH,
-            truncation=True
-        ).to(pipe.device)
-        return pipe.text_encoder(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"]).to(pipe.torch_dtype)
-
-    def process(self, pipe: Magi2Pipeline, prompt):
-        if prompt is None:
-            return {}
-        pipe.load_models_to_device(self.onload_model_names)
-        prompt_embeds = self.encode_prompt(pipe, prompt)
-        return {"prompt_embeds": prompt_embeds}
-
-
-class Magi2Unit_FigureTokenPooler(PipelineUnit):
-    def __init__(self):
-        super().__init__(take_over=True, input_params=("ref_image_ids",), output_params=("special_token_embeds",))
+    RULES = (
+        "以下是本次请求的参考素材。ref_N 是全局槽位编号；figure_N、video_N、\n"
+        "audio_N 是各模态内的槽位编号。同一行两个编号指同一个参考槽位。\n"
+        "请结合参考素材理解后面的 User Prompt。\n\n"
+    )
+    USER_PROMPT_LABEL = "User Prompt:"
+    USER_PROMPT_MARKER = "User Prompt:\n"
+    AUDIO_PLACEHOLDER = "[音频素材]"
+    MAX_PROMPT_TOKENS = 16384
+    QWEN_VIDEO_FPS = 2.0
+    QWEN_MAX_VIDEO_FRAMES = 768
 
     @staticmethod
-    def get_target_token_indices(pipe: Magi2Pipeline, prompt, target_str):
-        if not target_str:
-            return None
-        inputs = pipe.tokenizer(
-            [prompt],
-            return_tensors="pt",
-            padding="longest",
-            return_offsets_mapping=True,
-            max_length=Magi2Unit_PromptEmbedder._MAX_LENGTH,
-            truncation=True
+    def _size_value(size, name: str) -> int:
+        value = getattr(size, name, None)
+        return int(value if value is not None else size[name])
+
+    @classmethod
+    def _qwen_video_frames(cls, frames, processor):
+        from transformers.models.qwen3_vl.video_processing_qwen3_vl import smart_resize
+
+        source_fps = Magi2Unit_ParseReferences.REFERENCE_VIDEO_FPS
+        frames = frames[:int(Magi2Unit_ParseReferences.MAX_REFERENCE_SECONDS * source_fps)]
+        seconds = len(frames) / source_fps
+        visual = processor.video_processor
+        max_frames = min(cls.QWEN_MAX_VIDEO_FRAMES, visual.max_frames)
+        fps = min(cls.QWEN_VIDEO_FPS, (max_frames - 1) / seconds)
+        count = max(2, min(max_frames, math.ceil(seconds * fps)))
+        width, height = frames[0].size
+        height, width = smart_resize(
+            num_frames=count, height=height, width=width,
+            temporal_factor=visual.temporal_patch_size, factor=visual.patch_size * visual.merge_size,
+            min_pixels=cls._size_value(visual.size, "shortest_edge"),
+            max_pixels=cls._size_value(visual.size, "longest_edge"),
         )
-        offsets = inputs["offset_mapping"][0]
-        start_char_idx = prompt.find(target_str)
-        if start_char_idx == -1:
-            return None
-        end_char_idx = start_char_idx + len(target_str)
-        indices = []
-        for index, (start, end) in enumerate(offsets):
-            if start == 0 and end == 0 and index != 0:
-                continue
-            if max(start, start_char_idx) < min(end, end_char_idx):
-                indices.append(index)
-        return indices
+        indices = [min(int((i + 0.5) * source_fps / fps), len(frames) - 1) for i in range(count)]
+        return [frames[i].convert("RGB").resize((width, height), Image.Resampling.LANCZOS) for i in indices], fps
 
-    def get_special_token(self, pipe: Magi2Pipeline, prompt, figure_ids, text_feature):
-        embeddings = []
-        for figure_id in figure_ids.reshape(-1).tolist():
-            indices = self.get_target_token_indices(pipe, prompt, f"<Figure {int(figure_id)}>")
-            if indices:
-                embeddings.append(text_feature[0, indices, :].mean(dim=0).clone())
+    @staticmethod
+    def _find(ids: list[int], needle: list[int]) -> int:
+        for index in range(len(ids) - len(needle) + 1):
+            if ids[index : index + len(needle)] == needle:
+                return index
+        raise ValueError(f"missing Qwen marker {needle}")
+
+    @classmethod
+    def prepare_inputs(
+        cls, processor: Any, prompt: str, groups: Sequence[dict[str, Any]] = (),
+    ) -> tuple[dict[str, torch.Tensor], int]:
+        content: list[dict[str, Any]] = [{"type": "text", "text": cls.RULES}]
+        counts = dict.fromkeys(("figure", "video", "audio"), 0)
+        metadata = []
+        for ordinal, group in enumerate(groups, 1):
+            if "image" in group:
+                kind = "figure"
+                item = {"type": "image", "image": ImageOps.exif_transpose(group["image"]).convert("RGB")}
+            elif "video" in group:
+                kind = "video"
+                frames, fps = cls._qwen_video_frames(group["video"], processor)
+                width, height = frames[0].size
+                metadata.append(VideoMetadata(
+                    total_num_frames=len(frames), fps=fps, width=width, height=height,
+                    duration=len(frames) / fps, frames_indices=list(range(len(frames))),
+                ))
+                item = {"type": "video", "video": frames}
             else:
-                embeddings.append(torch.zeros(text_feature.shape[-1], device=text_feature.device, dtype=text_feature.dtype))
-        return torch.stack(embeddings, dim=0)
+                kind = "audio"
+                item = {"type": "text", "text": cls.AUDIO_PLACEHOLDER}
+            counts[kind] += 1
+            content.extend((
+                {"type": "text", "text": f"ref_{ordinal} / {kind}_{counts[kind]}: "},
+                item,
+                {"type": "text", "text": "\n"},
+            ))
+        content.append({"type": "text", "text": cls.USER_PROMPT_MARKER + prompt})
 
-    def process(self, pipe: Magi2Pipeline, inputs_shared, inputs_posi, inputs_nega):
-        figure_ids = inputs_shared.get("ref_image_ids")
-        prompt_embeds = inputs_posi.get("prompt_embeds")
-        if figure_ids is None or prompt_embeds is None:
-            return inputs_shared, inputs_posi, inputs_nega
-        special_token_embeds = self.get_special_token(pipe, inputs_posi["prompt"], figure_ids, prompt_embeds).unsqueeze(0)
-        inputs_posi["special_token_embeds"] = special_token_embeds
-        inputs_nega["special_token_embeds"] = special_token_embeds
-        return inputs_shared, inputs_posi, inputs_nega
+        tokenizer = processor.tokenizer
+        prompt_ids = tokenizer.encode(prompt, add_special_tokens=False)
+        if len(prompt_ids) > cls.MAX_PROMPT_TOKENS:
+            raise ValueError(f"at most {cls.MAX_PROMPT_TOKENS} prompt tokens are supported, got {len(prompt_ids)}")
+        options: dict[str, Any] = {"cap_pixels_per_frame": False}
+        if metadata:
+            options.update(video_metadata=metadata, fps=cls.QWEN_VIDEO_FPS)
+        # Some local checkpoints (including Preview) store the VL template on
+        # the tokenizer rather than in a separate processor chat_template file.
+        template = None
+        if not processor.chat_template:
+            template = getattr(tokenizer, "chat_template", None)
+            if not template:
+                raise ValueError("the local Qwen3.5 processor/tokenizer has no chat template")
+        inputs = processor.apply_chat_template(
+            [{"role": "user", "content": content}],
+            chat_template=template,
+            tokenize=True,
+            add_generation_prompt=False,
+            return_dict=True,
+            return_tensors="pt",
+            processor_kwargs=options,
+        )
+
+        # Tokenize the newline and prompt separately: BPE may merge them and
+        # the chat template may trim whitespace. Keep the closing chat tokens.
+        ids = inputs["input_ids"][0].tolist()
+        label = tokenizer.encode(cls.USER_PROMPT_LABEL, add_special_tokens=False)
+        separator = cls._find(ids, label) + len(label)
+        end_marker = tokenizer.convert_tokens_to_ids("<|im_end|>")
+        prompt_end = max((i for i in range(separator, len(ids)) if ids[i] == end_marker), default=len(ids))
+        delimiter = tokenizer.encode("\n", add_special_tokens=False)
+        tail = delimiter + prompt_ids
+        for key in ("input_ids", "attention_mask", "mm_token_type_ids"):
+            if key in inputs:
+                old = inputs[key]
+                fill = tail if key == "input_ids" else [int(key == "attention_mask")] * len(tail)
+                inputs[key] = torch.cat((old[:, :separator], old.new_tensor([fill]), old[:, prompt_end:]), dim=1)
+        return {k: v for k, v in inputs.items() if isinstance(v, torch.Tensor)}, separator + len(delimiter)
+
+    def process(self, pipe, prompt, reference_groups):
+        pipe.load_models_to_device(self.onload_model_names)
+        inputs, start = self.prepare_inputs(pipe.processor, prompt, reference_groups)
+        inputs = {k: v if k.startswith("pixel_values") else v.to(pipe.device) for k, v in inputs.items()}
+        embeds, positions = pipe.text_encoder.embed(inputs)
+        features = pipe.text_encoder(
+            inputs_embeds=embeds, position_ids=positions, attention_mask=inputs["attention_mask"],
+            output_hidden_states=[FEATURE_LAYER],
+        )
+        return {"prompt_embeds": features[0, start:].to(torch.bfloat16)}
 
 
 class Magi2Unit_NoiseInitializer(PipelineUnit):
-    _VAE_STRIDE_T = 8
-    _Z_DIM = 48
-    _AUDIO_LATENT_DIM = 64
-
     def __init__(self):
-        super().__init__(input_params=("height", "width", "seconds", "seed", "rand_device"), output_params=("noise", "audio_noise"))
+        super().__init__(input_params=("grid", "audio_len", "seed"), output_params=("noise", "audio_noise"))
 
-    def process(self, pipe: Magi2Pipeline, height, width, seconds, seed, rand_device):
-        video_frame_length = round(seconds * pipe.fps * 2)
-        video_latent_t = (video_frame_length - 1) // self._VAE_STRIDE_T + 1
-        audio_latent_l = round(seconds * pipe.audio_latent_fps)
-        noise = pipe.generate_noise((1, self._Z_DIM, video_latent_t, height // 16, width // 16), seed=seed, rand_device=rand_device, rand_torch_dtype=torch.float32, torch_dtype=torch.float32)
-        audio_noise = pipe.generate_noise((1, audio_latent_l, self._AUDIO_LATENT_DIM), seed=seed + 1 if seed is not None else None, rand_device=rand_device, rand_torch_dtype=torch.float32, torch_dtype=torch.float32)
-        return {"noise": noise, "audio_noise": audio_noise}
+    @staticmethod
+    def stream_seed(seed, stream):
+        digest = hashlib.sha256(f"{seed}:{stream}".encode()).digest()
+        return int.from_bytes(digest[:8], "little") & ((1 << 63) - 1)
+
+    def process(self, pipe, grid, audio_len, seed):
+        noise = pipe.generate_noise((1, 48, *grid), self.stream_seed(seed, "base_video"), torch_dtype=torch.float32)[0]
+        audio = pipe.generate_noise((1, audio_len, 64), self.stream_seed(seed, "base_audio"), torch_dtype=torch.float32)[0]
+        return {"noise": noise, "audio_noise": audio}
 
 
 class Magi2Unit_InputEmbedder(PipelineUnit):
     def __init__(self):
-        super().__init__(input_params=("noise", "audio_noise"), output_params=("latents", "audio_latents", "input_latents"))
+        super().__init__(input_params=("noise", "audio_noise"), output_params=("latents", "audio_latents"))
 
-    def process(self, pipe: Magi2Pipeline, noise, audio_noise):
-        return {"latents": noise, "audio_latents": audio_noise, "input_latents": None}
+    def process(self, pipe, noise, audio_noise):
+        return {"latents": noise, "audio_latents": audio_noise}
+
+
+class Magi2Unit_FirstFrameEmbedder(PipelineUnit):
+    def __init__(self):
+        super().__init__(input_params=("first_frame", "grid", "latents"), output_params=("first_frame_latents", "latents"), onload_model_names=("wan_vae",))
+
+    @staticmethod
+    def hold(latents, first_frame):
+        return latents if first_frame is None else torch.cat((first_frame, latents[:, 1:]), dim=1)
+
+    @staticmethod
+    def pixels(image, width, height, device):
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        w, h = image.size
+        if h / w > height / width:
+            crop_w, crop_h = w, int(w * height / width)
+        else:
+            crop_w, crop_h = int(h * width / height), h
+        left, top = (w - crop_w) / 2, (h - crop_h) / 2
+        image = image.crop((left, top, left + crop_w, top + crop_h)).resize((width, height), Image.Resampling.LANCZOS)
+        pixels = torch.from_numpy(np.asarray(image).astype(np.float32) / 255.0).permute(2, 0, 1)
+        return (2.0 * pixels - 1.0).to(device=device, dtype=torch.bfloat16)[:, None].float()
+
+    def process(self, pipe, first_frame, grid, latents):
+        if first_frame is None:
+            return {"first_frame_latents": None}
+        if pipe.wan_vae is None:
+            raise ValueError("first_frame requires a Wan2.2 VAE checkpoint")
+        pipe.load_models_to_device(self.onload_model_names)
+        pixels = self.pixels(first_frame, grid[2] * 16, grid[1] * 16, pipe.device)
+        first_frame_latents = pipe.wan_vae.encode([pixels], device=pipe.device)[0]
+        return {"first_frame_latents": first_frame_latents, "latents": self.hold(latents, first_frame_latents)}
+
+
+class Magi2Unit_ReferenceEncoder(PipelineUnit):
+    REFERENCE_VIDEO_PIXELS = 896 * 512
+    IMAGE_BUCKETS = (
+        (1024, 1024), (1200, 896), (896, 1200), (1248, 832), (832, 1248), (1360, 768), (768, 1360), (1440, 720),
+        (720, 1440), (1568, 672), (1776, 592), (592, 1776), (2048, 512), (512, 2048),
+    )  # fmt: skip
+    PAD_CELL = 16
+
+    @classmethod
+    def _select_bucket(cls, width: int, height: int) -> tuple[int, int]:
+        return min(cls.IMAGE_BUCKETS, key=lambda size: abs(math.log(width / height) - math.log(size[0] / size[1])))
+
+    @staticmethod
+    def _contain_size(width: int, height: int, bucket_w: int, bucket_h: int) -> tuple[int, int]:
+        if width / height > bucket_w / bucket_h:
+            return bucket_w, round(height / width * bucket_w)
+        if width / height < bucket_w / bucket_h:
+            return round(width / height * bucket_h), bucket_h
+        return bucket_w, bucket_h
+
+    @classmethod
+    def _cell_pad(cls, pad: int) -> int:
+        return (pad + cls.PAD_CELL // 2) // cls.PAD_CELL * cls.PAD_CELL
+
+    @classmethod
+    def prepare_reference_image(cls, image) -> np.ndarray:
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        width, height = cls._select_bucket(*image.size)
+        fit_w, fit_h = cls._contain_size(*image.size, width, height)
+        pad_w, pad_h = width - fit_w, height - fit_h
+        left, right = cls._cell_pad(pad_w // 2), cls._cell_pad(pad_w - pad_w // 2)
+        top, bottom = cls._cell_pad(pad_h // 2), cls._cell_pad(pad_h - pad_h // 2)
+        size = (width - left - right, height - top - bottom)
+        if min(size) < 1:
+            left, top, size = pad_w // 2, pad_h // 2, (fit_w, fit_h)
+        canvas = Image.new("RGB", (width, height), (0, 0, 0))
+        canvas.paste(image.resize(size, Image.Resampling.LANCZOS), (left, top))
+        return np.asarray(canvas).copy()[None]
+
+    @staticmethod
+    def area_resize(width: int, height: int, max_pixels: int, multiple: int = 16) -> tuple[int, int]:
+        """Fit the closest aspect ratio on the latent grid without upscaling."""
+        limit = min(width * height, max_pixels)
+        cells = limit // (multiple * multiple)
+        if cells < 1:
+            raise ValueError(f"source area {width * height} cannot fit one {multiple}x{multiple} cell")
+        if width % multiple == height % multiple == 0 and width * height <= limit:
+            return width, height
+        scale = math.sqrt(limit / (width * height))
+        ideal_w, ideal_h = width * scale / multiple, height * scale / multiple
+        if min(ideal_w, ideal_h) < 1:
+            return (multiple, cells * multiple) if ideal_w < ideal_h else (cells * multiple, multiple)
+        candidates = set()
+        for w in {max(1, math.floor(ideal_w)), max(1, math.ceil(ideal_w))}:
+            for h in {max(1, math.floor(ideal_h)), max(1, math.ceil(ideal_h))}:
+                if w * h <= cells:
+                    candidates.add((w, h))
+            if w <= cells:
+                candidates.add((w, max(1, min(math.ceil(ideal_h), cells // w))))
+        for h in {max(1, math.floor(ideal_h)), max(1, math.ceil(ideal_h))}:
+            if h <= cells:
+                candidates.add((max(1, min(math.ceil(ideal_w), cells // h)), h))
+        w, h = min(candidates, key=lambda s: (abs(math.log((s[0] / s[1]) / (width / height))), -s[0] * s[1]))
+        return w * multiple, h * multiple
+
+    @classmethod
+    def prepare_reference_video(cls, frames) -> np.ndarray:
+        frame_limit = int(Magi2Unit_ParseReferences.MAX_REFERENCE_SECONDS * Magi2Unit_ParseReferences.REFERENCE_VIDEO_FPS)
+        size = cls.area_resize(*frames[0].size, cls.REFERENCE_VIDEO_PIXELS)
+        frames = [np.asarray(frame.convert("RGB").resize(size, Image.Resampling.LANCZOS)) for frame in frames[:frame_limit]]
+        return np.stack(frames + [frames[-1]] * ((1 - len(frames)) % 4))
+
+    @staticmethod
+    def prepare_reference_audio(waveform, sample_rate, target_rate):
+        waveform = waveform[:, :int(Magi2Unit_ParseReferences.MAX_REFERENCE_SECONDS * sample_rate)].float()
+        if not torch.isfinite(waveform).all():
+            raise ValueError("reference audio has nonfinite samples")
+        waveform = convert_to_stereo(resample_waveform(waveform, sample_rate, target_rate))
+        rms = waveform.square().mean().sqrt()
+        return waveform * (10 ** (-31 / 20) / rms.clamp_min(torch.finfo(waveform.dtype).tiny)).clamp_max(1.0)
+
+    def __init__(self):
+        super().__init__(input_params=("reference_split",), output_params=("reference_latents",))
+
+    @staticmethod
+    def video_latent(vae, frames, device):
+        pixels = torch.from_numpy(frames).to(device).permute(3, 0, 1, 2).float().div_(127.5).sub_(1)
+        return vae.encode([pixels], device=device)[0]
+
+    def process(self, pipe, reference_split):
+        images, videos, audios, parents = reference_split
+        if not (images or videos or audios):
+            return {"reference_latents": ([], [], [], [])}
+        ref_images, ref_videos, ref_audios = [], [], []
+        if images or videos:
+            if pipe.wan_vae is None:
+                raise ValueError("Visual references require a Wan2.2 VAE checkpoint")
+            pipe.load_models_to_device(("wan_vae",))
+            ref_images = [self.video_latent(pipe.wan_vae, self.prepare_reference_image(image), pipe.device) for image in images]
+            ref_videos = [self.video_latent(pipe.wan_vae, self.prepare_reference_video(frames), pipe.device) for frames in videos]
+        if audios:
+            pipe.load_models_to_device(("audio_vae",))
+            for waveform, sample_rate in audios:
+                waveform = self.prepare_reference_audio(waveform, sample_rate, pipe.audio_codec.sample_rate)
+                ref_audios.append(pipe.audio_codec.encode(waveform.to(pipe.device)))
+        return {"reference_latents": (ref_audios, ref_images, ref_videos, parents)}
 
 
 class Magi2Unit_PackedSequenceBuilder(PipelineUnit):
-    _AUDIO_ROPE_COMPRESSION = 8
-
     def __init__(self):
         super().__init__(
-            seperate_cfg=True,
-            input_params_posi={
-                "prompt_embeds": "prompt_embeds",
-                "ref_image_feat": "ref_image_feat",
-                "special_token_embeds": "special_token_embeds",
-            },
-            input_params_nega={
-                "prompt_embeds": "prompt_embeds",
-                "ref_image_feat": "ref_image_feat",
-                "special_token_embeds": "special_token_embeds",
-            },
-            input_params=("latents", "audio_latents", "ref_image_feat_len"),
-            output_params=("packed",)
+            seperate_cfg=True, input_params=("grid", "fps", "audio_len", "reference_latents"),
+            input_params_posi={"prompt_embeds": "prompt_embeds"}, input_params_nega={},
+            output_params=("packed_text", "coords", "modality", "valid", "reference_rows"),
         )
 
     @staticmethod
-    def get_coords(shape, ref_feat_shape, offset_thw=(0, 0, 0), device=None, dtype=torch.float32):
-        ori_t, ori_h, ori_w = shape
-        ref_t, ref_h, ref_w = ref_feat_shape
-        offset_t, offset_h, offset_w = offset_thw
-        time_rng = torch.arange(ori_t, device=device, dtype=dtype) + offset_t
-        height_rng = torch.arange(ori_h, device=device, dtype=dtype) + offset_h
-        width_rng = torch.arange(ori_w, device=device, dtype=dtype) + offset_w
-        time_grid, height_grid, width_grid = torch.meshgrid(time_rng, height_rng, width_rng, indexing="ij")
-        coords_flat = torch.stack([time_grid, height_grid, width_grid], dim=-1).reshape(-1, 3)
-        meta = torch.tensor([ori_t, ori_h, ori_w, ref_t, ref_h, ref_w], device=device, dtype=dtype)
-        return torch.cat([coords_flat, meta.expand(coords_flat.size(0), -1)], dim=-1)
+    def coords(shape, reference, positions, text_pos, device):
+        t, h, w = shape
+        indices = torch.meshgrid(
+            torch.arange(t, device=device, dtype=torch.float32) if positions is None else positions.float(),
+            torch.arange(h, device=device, dtype=torch.float32),
+            torch.arange(w, device=device, dtype=torch.float32), indexing="ij",
+        )
+        positions = torch.stack(indices, dim=-1).reshape(-1, 3)
+        if isinstance(text_pos, int):
+            text_pos = torch.full((positions.shape[0],), text_pos, device=device, dtype=torch.float32)
+        else:
+            positions = torch.zeros_like(positions)
+        sizes = torch.tensor([*shape, *reference], device=device, dtype=torch.float32)
+        return torch.cat([text_pos[:, None], positions, sizes.expand(positions.shape[0], -1)], dim=-1)
 
     @staticmethod
-    def ref_image_token_nums(ref_image_feat, ref_image_feat_len):
-        if ref_image_feat is None or ref_image_feat_len is None:
-            return []
-        return [int(ref_image_feat_len[0, k, 0]) * int(ref_image_feat_len[0, k, 1]) for k in range(ref_image_feat_len.shape[1])]
+    def video_positions(t, fps, seconds, device):
+        zero = torch.zeros(1, device=device)
+        if t == 1:
+            return zero
+        interval = (seconds - 1.0 / fps) / (t - 1)
+        index = torch.arange(t - 1, device=device, dtype=torch.float32)
+        return torch.cat([zero, 1.0 / fps + interval * (index + 0.5)]) * 5.0
 
-    def process(
-        self, pipe: Magi2Pipeline, latents, audio_latents, prompt_embeds,
-        ref_image_feat=None, special_token_embeds=None, ref_image_feat_len=None
-    ):
-        if latents is None or audio_latents is None or prompt_embeds is None:
-            return {}
-        _, video_channel, t, h, w = latents.shape
-        audio_channel = audio_latents.shape[2]
-        na = audio_latents.shape[1]
-        nt = prompt_embeds.shape[1]
-        nv = t * h * w
-        # Coords stay fp32 regardless of latents dtype.
-        device, dtype = latents.device, torch.float32
-        ref_nums = (self.ref_image_token_nums(ref_image_feat, ref_image_feat_len) if special_token_embeds is not None else [])
-        coords = [
-            self.get_coords((t, h, w), (t, h, w), device=device, dtype=dtype),
-            self.get_coords(
-                (na, 1, 1),
-                ((na - 1) // self._AUDIO_ROPE_COMPRESSION + 1, 1, 1),
-                device=device, dtype=dtype
-            ),
-            self.get_coords((nt, 1, 1), (1, 1, 1), offset_thw=(-nt, 0, 0), device=device, dtype=dtype)
-        ]
-        seqlens = [nv, na, nt]
-        maps = [int(Modality.VIDEO), int(Modality.AUDIO), int(Modality.TEXT)]
-        for k, num in enumerate(ref_nums):
-            h_i, w_i = int(ref_image_feat_len[0, k, 0]), int(ref_image_feat_len[0, k, 1])
-            t_off = t + 2 + k
-            coords.append(torch.tensor([[t_off, -1, -1, 1, h_i, w_i, 1, h_i, w_i]], device=device, dtype=dtype))
-            coords.append(self.get_coords((1, h_i, w_i), (1, h_i, w_i), offset_thw=(t_off, 0, 0), device=device, dtype=dtype)[:num])
-            seqlens.extend([1, num])
-            maps.extend([int(Modality.TEXT), int(Modality.VIDEO)])
-        coords_mapping = torch.cat(coords, dim=0)
-        modality_mapping = torch.repeat_interleave(torch.tensor(maps, device=device), torch.tensor(seqlens, device=device)).to(torch.int32)
-        total = nv + na + nt + sum(ref_nums) + len(ref_nums)
-        cu_seqlens = torch.tensor([0, total], dtype=torch.int32, device=device)
-        varlen_handler = VarlenHandler(cu_seqlens_q=cu_seqlens, cu_seqlens_k=cu_seqlens, max_seqlen_q=total, max_seqlen_k=total)
-        return {
-            "packed": {
-                "coords_mapping": coords_mapping,
-                "modality_mapping": modality_mapping,
-                "varlen_handler": varlen_handler,
-                "video_token_num": nv,
-                "audio_feat_len": na,
-                "txt_feat_len": nt,
-                "video_shape": (t, h, w),
-                "video_channel": video_channel,
-                "audio_channel": audio_channel,
-                "ref_image_token_nums": ref_nums,
-            }
-        }
+    def pack_references(self, references, seconds, cursor, device):
+        audios, images, videos, parents = references
+        paired = {parent: k for k, parent in enumerate(parents) if parent >= 0}
+        slots = [(('audio', k), clip.shape[0] / 43.066) for k, clip in enumerate(audios) if parents[k] < 0]
+        slots += [(('image', k), 0.0) for k in range(len(images))]
+        ref_fps = Magi2Unit_ParseReferences.REFERENCE_VIDEO_FPS
+        for k, clip in enumerate(videos):
+            span = (1 + 4 * (clip.shape[1] - 1)) / ref_fps
+            if k in paired:
+                span = max(span, audios[paired[k]].shape[0] / 43.066)
+            slots.append((('video', k), span))
+        positions = {}
+        start = (seconds + 1.0) * 5.0
+        for key, span in slots:
+            positions[key] = (cursor, start)
+            cursor += 1
+            start += (span + 1.0) * 5.0
+        coords, chunks = [], []
+        for k, (audio, parent) in enumerate(zip(audios, parents)):
+            group, offset = positions[('audio', k) if parent < 0 else ('video', parent)]
+            shape = (audio.shape[0], 1, 1)
+            ticks = offset + (torch.arange(shape[0], device=device, dtype=torch.float32) + 0.5) * (1 / 43.066) * 5.0
+            coords.append(self.coords(shape, shape, ticks, group, device))
+            chunks.append((AUDIO, audio))
+        for kind, clips in (('image', images), ('video', videos)):
+            for k, clip in enumerate(clips):
+                group, offset = positions[(kind, k)]
+                shape = tuple(clip.shape[1:])
+                span = (1 + 4 * (shape[0] - 1)) / ref_fps
+                ticks = offset + self.video_positions(shape[0], ref_fps, span, device)
+                coords.append(self.coords(shape, shape, ticks, group, device))
+                chunks.append((VIDEO, clip.flatten(1).T))
+        return coords, chunks
 
-
-def pack_tokens(latents, audio_latents, prompt_embeds, ref_image_feat=None, special_token_embeds=None, ref_image_token_nums=()):
-    video_tokens = rearrange(latents[0], "c t h w -> (t h w) c")
-    tensors = [video_tokens, audio_latents[0], prompt_embeds[0]]
-    if ref_image_feat is not None and special_token_embeds is not None:
-        cursor = 0
-        for k, num in enumerate(ref_image_token_nums):
-            tensors.append(special_token_embeds[0, k].unsqueeze(0))
-            tensors.append(ref_image_feat[cursor:cursor + num])
-            cursor += num
-    max_channel = max(t.shape[-1] for t in tensors)
-    return torch.cat([F.pad(t.to(device=latents.device, dtype=latents.dtype), (0, max_channel - t.shape[-1])) for t in tensors], dim=0)
+    def process(self, pipe, grid, fps, audio_len, prompt_embeds, reference_latents):
+        device = prompt_embeds.device
+        t = grid[0]
+        video_len = math.prod(grid)
+        text_len = prompt_embeds.shape[0]
+        seconds = max((1.0 + (t - 1) * 4) / fps, audio_len / 43.066)
+        ref_coords, ref_chunks = self.pack_references(reference_latents, seconds, text_len + 3, device)
+        valid = video_len + audio_len + text_len + sum(len(rows) for _, rows in ref_chunks)
+        pad = -valid % parallel_context.get_sequence_world_size()
+        video_t = self.video_positions(t, fps, seconds, device)
+        audio_t = 0.0 + (torch.arange(audio_len, device=device, dtype=torch.float32) + 0.5) * (seconds / audio_len) * 5.0
+        coords = torch.cat([
+            self.coords(grid, grid, video_t, 0, device),
+            self.coords((audio_len, 1, 1), (audio_len, 1, 1), audio_t, 1, device),
+            self.coords((text_len, 1, 1), (1, 1, 1), None, torch.arange(2, text_len + 2, device=device).float(), device),
+            *ref_coords,
+            self.coords((pad, 1, 1), (pad, 1, 1), None, torch.zeros(pad, device=device), device),
+        ])
+        sizes = [(VIDEO, video_len), (AUDIO, audio_len), (TEXT, text_len)]
+        sizes.extend((kind, len(rows)) for kind, rows in ref_chunks)
+        sizes.append((TEXT, pad))
+        modality = torch.cat([torch.full((count,), kind, device=device, dtype=torch.int64) for kind, count in sizes])
+        text = torch.cat([prompt_embeds, prompt_embeds.new_zeros(pad, prompt_embeds.shape[1])])
+        return {"packed_text": text, "coords": coords, "modality": modality, "valid": valid,
+                "reference_rows": [rows for _, rows in ref_chunks]}
 
 
-def time_token_sequence(packed, t):
-    nv, na, nt = packed["video_token_num"], packed["audio_feat_len"], packed["txt_feat_len"]
-    device = packed["coords_mapping"].device
-    parts = [t.expand(nv), t.expand(na), torch.zeros(nt, device=device)]
-    for num in packed["ref_image_token_nums"]:
-        parts.append(torch.zeros(1 + num, device=device))
-    raw_t = torch.cat(parts)
-    return sinusoidal_embedding_1d(64, raw_t)
-
-
-
-def model_fn_magi2(
-    dit: Magi2PreviewDiT,
-    latents=None,
-    audio_latents=None,
-    prompt_embeds=None,
-    packed=None,
-    timestep=None,
-    use_gradient_checkpointing=False,
-    use_gradient_checkpointing_offload=False,
-    ref_image_feat=None,
-    special_token_embeds=None,
-    **kwargs
-):
-    t = timestep.reshape(-1)[0].to(device=latents.device, dtype=torch.float32) / 1000.0
-    x = pack_tokens(
-        latents, audio_latents, prompt_embeds,
-        ref_image_feat=ref_image_feat, special_token_embeds=special_token_embeds,
-        ref_image_token_nums=packed["ref_image_token_nums"]
-    )
-    time_tokens = time_token_sequence(packed, t)
-    output = dit(
-        x,
-        packed["coords_mapping"],
-        packed["modality_mapping"],
-        packed["varlen_handler"],
-        time_tokens,
-        use_gradient_checkpointing=use_gradient_checkpointing,
-        use_gradient_checkpointing_offload=use_gradient_checkpointing_offload
-    )
-    nv, na = packed["video_token_num"], packed["audio_feat_len"]
-    vt, vh, vw = packed["video_shape"]
-    video = rearrange(output[:nv, : packed["video_channel"]], "(t h w) c -> c t h w", t=vt, h=vh, w=vw).unsqueeze(0)
-    audio = output[nv : nv + na, : packed["audio_channel"]].unsqueeze(0)
-    return video.float(), audio.float()
-
-
-def model_fn_magi2_merged(
-    dit: Magi2PreviewDiT,
-    latents=None,
-    audio_latents=None,
-    prompt_embeds=None,
-    packed=None,
-    timestep=None,
-    use_gradient_checkpointing=False,
-    use_gradient_checkpointing_offload=False,
-    ref_image_feat=None,
-    special_token_embeds=None,
-    **kwargs
-):
-    """Isomorphic multi-branch variant of model_fn_magi2: each step mirrors the
-    single-branch original, with per-branch lists concatenated into one varlen
-    call. Returns one (video, audio) pair per branch."""
-    t = timestep.reshape(-1)[0].to(device=latents.device, dtype=torch.float32) / 1000.0
-    x = [
-        pack_tokens(
-            latents, audio_latents, pe,
-            ref_image_feat=rif, special_token_embeds=ste,
-            ref_image_token_nums=pk["ref_image_token_nums"]
-        )
-        for pk, pe, rif, ste in zip(packed, prompt_embeds, ref_image_feat, special_token_embeds)
-    ]
-    time_tokens = [time_token_sequence(pk, t) for pk in packed]
-    seqlens = [xi.shape[0] for xi in x]
-    cu = [0, *itertools.accumulate(seqlens)]
-    cu_seqlens = torch.tensor(cu, dtype=torch.int32, device=latents.device)
-    output = dit(
-        torch.cat(x, dim=0),
-        torch.cat([pk["coords_mapping"] for pk in packed], dim=0),
-        torch.cat([pk["modality_mapping"] for pk in packed], dim=0),
-        VarlenHandler(cu_seqlens_q=cu_seqlens, cu_seqlens_k=cu_seqlens,
-                      max_seqlen_q=max(seqlens), max_seqlen_k=max(seqlens)),
-        torch.cat(time_tokens, dim=0),
-        use_gradient_checkpointing=use_gradient_checkpointing,
-        use_gradient_checkpointing_offload=use_gradient_checkpointing_offload
-    )
-    preds = []
-    for start, pk in zip(cu, packed):
-        nv, na = pk["video_token_num"], pk["audio_feat_len"]
-        vt, vh, vw = pk["video_shape"]
-        video = rearrange(output[start : start + nv, : pk["video_channel"]], "(t h w) c -> c t h w", t=vt, h=vh, w=vw).unsqueeze(0)
-        audio = output[start + nv : start + nv + na, : pk["audio_channel"]].unsqueeze(0)
-        preds.append((video.float(), audio.float()))
-    return tuple(preds)
-
-
-class Magi2Unit_RefinerPreparer(PipelineUnit):
-    _VAE_STRIDE = 16
-    _NUM_TRAIN_TIMESTEPS = 1000
-    _LINEAR_START = 0.00085
-    _LINEAR_END = 0.0120
-
-    def __init__(self):
-        super().__init__(
-            input_params=("latents", "refiner_height", "refiner_width", "refiner_noise_value", "seed", "rand_device"),
-            output_params=("refiner_latents", "refiner_height", "refiner_width")
-        )
-
-    @staticmethod
-    def zero_snr_sigmas(n=1000, do_append_zero=False, flip=True):
-        num_timesteps = Magi2Unit_RefinerPreparer._NUM_TRAIN_TIMESTEPS
-        betas = torch.linspace(
-            Magi2Unit_RefinerPreparer._LINEAR_START ** 0.5,
-            Magi2Unit_RefinerPreparer._LINEAR_END ** 0.5,
-            num_timesteps, dtype=torch.float64
-        ) ** 2
-        alphas = 1.0 - betas.numpy()
-        alphas_cumprod = np.cumprod(alphas, axis=0)
-        if n < num_timesteps:
-            timesteps = np.linspace(num_timesteps - 1, 0, n, endpoint=False).astype(int)[::-1]
-            alphas_cumprod = alphas_cumprod[timesteps]
-        elif n > num_timesteps:
-            raise ValueError(f"n must be <= {num_timesteps}, got {n}")
-        alphas_cumprod = torch.tensor(alphas_cumprod, dtype=torch.float32)
-        sigmas = alphas_cumprod.sqrt()
-        sigma_0 = sigmas[0].clone()
-        sigma_t = sigmas[-1].clone()
-        sigmas -= sigma_t
-        sigmas *= sigma_0 / (sigma_0 - sigma_t)
-        sigmas = torch.flip(sigmas, (0,))
-        if do_append_zero:
-            sigmas = torch.cat([sigmas, sigmas.new_zeros([1])])
-        return torch.flip(sigmas, (0,)) if flip else sigmas
-
-    def process(self, pipe: Magi2Pipeline, latents, refiner_height, refiner_width, refiner_noise_value, seed, rand_device):
-        if latents is None:
-            return {}
-        refiner_height = refiner_height // self._VAE_STRIDE * self._VAE_STRIDE
-        refiner_width = refiner_width // self._VAE_STRIDE * self._VAE_STRIDE
-        refiner_latents = F.interpolate(
-            latents,
-            size=(latents.shape[2] * 2 - 1, refiner_height // self._VAE_STRIDE, refiner_width // self._VAE_STRIDE),
-            mode="trilinear", align_corners=True
-        )
-        if refiner_noise_value != 0:
-            noise = pipe.generate_noise(
-                refiner_latents.shape, seed=seed, rand_device=rand_device,
-                rand_torch_dtype=torch.float32, torch_dtype=torch.float32
-            )
-            sigma = self.zero_snr_sigmas()[refiner_noise_value].to(refiner_latents.device)
-            refiner_latents = refiner_latents * sigma + noise * (1 - sigma ** 2) ** 0.5
-        return {"refiner_latents": refiner_latents, "refiner_height": refiner_height, "refiner_width": refiner_width}
-
-
-class Magi2Unit_RefinerSequenceBuilder(PipelineUnit):
-    _BLOCK_SIZES = (8, 4, 4)
-    _BLOCK_RADII = (2, 2, 2)
-
-    def __init__(self):
-        super().__init__(
-            seperate_cfg=True,
-            input_params_posi={"prompt_embeds": "prompt_embeds"},
-            input_params_nega={"prompt_embeds": "prompt_embeds"},
-            input_params=("refiner_latents",),
-            output_params=("refiner_packed",)
-        )
-
-    @staticmethod
-    def _dim_block_sizes(dim_size, block_size, device):
-        sizes = torch.full((math.ceil(dim_size / block_size),), block_size, device=device, dtype=torch.int32)
-        sizes[-1] = dim_size - block_size * (sizes.numel() - 1)
-        return sizes
-
-    @classmethod
-    def _build_video_block_ranges(cls, patch_nums, block_sizes, device):
-        t_num, h_num, w_num = patch_nums
-        bs_t, bs_h, bs_w = block_sizes
-        t_sizes = cls._dim_block_sizes(t_num, bs_t, device)
-        h_sizes = cls._dim_block_sizes(h_num, bs_h, device)
-        w_sizes = cls._dim_block_sizes(w_num, bs_w, device)
-        block_sizes_tensor = (t_sizes[:, None, None] * h_sizes[None, :, None] * w_sizes[None, None, :]).flatten()
-        ends = torch.cumsum(block_sizes_tensor, dim=0)
-        starts = ends - block_sizes_tensor
-        return torch.stack([starts, ends], dim=1).contiguous()
-
-    @classmethod
-    def _build_block_order(cls, patch_nums, block_sizes, valid_token_num, device):
-        video_token_num = math.prod(patch_nums)
-        video_token_indices = torch.arange(video_token_num, device=device, dtype=torch.int32).view(*patch_nums)
-        padded_nums = tuple(math.ceil(patch_num / block_size) * block_size for patch_num, block_size in zip(patch_nums, block_sizes))
-        padded_video_token_indices = torch.full(padded_nums, -1, dtype=torch.int32, device=device)
-        padded_video_token_indices[: patch_nums[0], : patch_nums[1], : patch_nums[2]] = video_token_indices
-        bs_t, bs_h, bs_w = block_sizes
-        padded_video_token_indices = (
-            padded_video_token_indices.view(
-                padded_nums[0] // bs_t, bs_t,
-                padded_nums[1] // bs_h, bs_h,
-                padded_nums[2] // bs_w, bs_w
-            )
-            .permute(0, 2, 4, 1, 3, 5)
-            .contiguous()
-            .view(-1)
-        )
-        video_order = padded_video_token_indices[padded_video_token_indices >= 0]
-        tail_indices = torch.arange(video_token_num, valid_token_num, device=device, dtype=torch.int32)
-        token_order = torch.cat([video_order, tail_indices], dim=0)
-        token_restore_order = torch.empty_like(token_order)
-        token_restore_order[token_order] = torch.arange(token_order.numel(), device=device, dtype=torch.int32)
-        block_grid_shape = tuple(math.ceil(patch_num / block_size) for patch_num, block_size in zip(patch_nums, block_sizes))
-        video_block_ranges = cls._build_video_block_ranges(patch_nums, block_sizes, device)
-        return token_order, token_restore_order, video_block_ranges, block_grid_shape
-
-    @staticmethod
-    def _max_range_len(ranges):
-        if ranges.numel() == 0:
-            return 0
-        lengths = ranges[:, 1].to(torch.int64) - ranges[:, 0].to(torch.int64)
-        return int(lengths.max().item())
-
-    @staticmethod
-    def _cat_ranges(*ranges, device):
-        valid_ranges = [r for r in ranges if r is not None and r.numel() > 0]
-        if valid_ranges:
-            return torch.cat(valid_ranges, dim=0).to(dtype=torch.int32).contiguous()
-        return torch.empty((0, 2), device=device, dtype=torch.int32)
-
-    @staticmethod
-    def _dense_context_q_ranges(q_range, block_size, device):
-        q_start, q_end = q_range
-        if q_end <= q_start:
-            return torch.empty((0, 2), device=device, dtype=torch.int32)
-        q_starts = torch.arange(q_start, q_end, max(1, block_size), device=device, dtype=torch.int32)
-        q_ends = torch.clamp(q_starts + max(1, block_size), max=q_end)
-        return torch.stack((q_starts, q_ends), dim=1).contiguous()
-
-    @classmethod
-    def _build_grid_window_ranges(cls, block_ranges_tensor, block_grid_shape, radius, device):
-        num_blocks = int(block_ranges_tensor.shape[0])
-        if num_blocks == 0:
-            empty = torch.empty((0, 2), device=device, dtype=torch.int32)
-            return empty, empty, 0
-        nt, nh, nw = block_grid_shape
-        rt, rh, rw = radius
-        q_block = torch.arange(num_blocks, device=device, dtype=torch.int64)
-        q_t = q_block // (nh * nw)
-        q_h = (q_block // nw) % nh
-        q_w = q_block % nw
-        q_ranges_by_block = block_ranges_tensor[q_block]
-        q_ranges_parts, k_ranges_parts = [], []
-        for dt in range(-rt, rt + 1):
-            kt = q_t + dt
-            valid_t = (kt >= 0) & (kt < nt)
-            if not bool(valid_t.any()):
-                continue
-            for dh in range(-rh, rh + 1):
-                kh = q_h + dh
-                valid_th = valid_t & (kh >= 0) & (kh < nh)
-                if not bool(valid_th.any()):
-                    continue
-                for dw in range(-rw, rw + 1):
-                    kw = q_w + dw
-                    valid = valid_th & (kw >= 0) & (kw < nw)
-                    if not bool(valid.any()):
-                        continue
-                    valid_idx = torch.nonzero(valid, as_tuple=False).squeeze(1)
-                    k_block = kt * (nh * nw) + kh * nw + kw
-                    q_ranges_parts.append(q_ranges_by_block[valid_idx])
-                    k_ranges_parts.append(block_ranges_tensor[k_block[valid_idx]])
-        q_ranges = torch.cat(q_ranges_parts, dim=0).to(dtype=torch.int32).contiguous()
-        k_ranges = torch.cat(k_ranges_parts, dim=0).to(dtype=torch.int32).contiguous()
-        return q_ranges, k_ranges, cls._max_range_len(q_ranges)
-
-    @classmethod
-    def _build_window_handler(cls, patch_nums, total_token_num, device):
-        video_token_num = math.prod(patch_nums)
-        _, _, video_block_ranges, block_grid_shape = cls._build_block_order(patch_nums, cls._BLOCK_SIZES, total_token_num, device)
-        window_q_ranges, window_k_ranges, window_max_q_len = cls._build_grid_window_ranges(
-            video_block_ranges, block_grid_shape, cls._BLOCK_RADII, device
-        )
-        tail_range = (video_token_num, total_token_num)
-        video_range = (0, video_token_num)
-        dense_q_ranges = torch.empty((0, 2), device=device, dtype=torch.int32)
-        dense_k_ranges = torch.empty((0, 2), device=device, dtype=torch.int32)
-        if tail_range[0] < tail_range[1]:
-            dense_context_q_block_size = max(math.prod(cls._BLOCK_SIZES), 1)
-            q_parts = [
-                video_block_ranges,
-                cls._dense_context_q_ranges(tail_range, dense_context_q_block_size, device),
-                cls._dense_context_q_ranges(tail_range, dense_context_q_block_size, device)
-            ]
-            k_parts = [
-                torch.tensor(tail_range, device=device, dtype=torch.int32).view(1, 2).expand(video_block_ranges.shape[0], 2),
-                torch.tensor(video_range, device=device, dtype=torch.int32).view(1, 2).expand(q_parts[1].shape[0], 2),
-                torch.tensor(tail_range, device=device, dtype=torch.int32).view(1, 2).expand(q_parts[2].shape[0], 2)
-            ]
-            dense_q_ranges = torch.cat(q_parts, dim=0).contiguous()
-            dense_k_ranges = torch.cat(k_parts, dim=0).contiguous()
-        q_ranges = cls._cat_ranges(dense_q_ranges, window_q_ranges, device=device)
-        k_ranges = cls._cat_ranges(dense_k_ranges, window_k_ranges, device=device)
-        return FFAHandler(
-            q_ranges=q_ranges,
-            k_ranges=k_ranges,
-            max_seqlen_q=max(cls._max_range_len(q_ranges), window_max_q_len),
-            max_seqlen_k=total_token_num,
-            attn_type_map=torch.zeros([q_ranges.shape[0]], device=device, dtype=torch.int32),
-            auto_range_merge=True,
-            sparse_load=False
-        )
-
-    def process(self, pipe: Magi2Pipeline, refiner_latents, prompt_embeds):
-        if refiner_latents is None or prompt_embeds is None:
-            return {}
-        _, video_channel, t, h, w = refiner_latents.shape
-        nv = t * h * w
-        nt = prompt_embeds.shape[1]
-        total = nv + nt
-        device, dtype = refiner_latents.device, torch.float32
-        coords_mapping = torch.cat(
-            [
-                Magi2Unit_PackedSequenceBuilder.get_coords((t, h, w), (t, h, w), device=device, dtype=dtype),
-                Magi2Unit_PackedSequenceBuilder.get_coords((nt, 1, 1), (1, 1, 1), offset_thw=(-nt, 0, 0), device=device, dtype=dtype)
-            ],
-            dim=0
-        )
-        modality_mapping = torch.repeat_interleave(
-            torch.tensor([int(Modality.VIDEO), int(Modality.TEXT)], device=device),
-            torch.tensor([nv, nt], device=device)
-        ).to(torch.int32)
-        token_order, token_restore_order, _, _ = self._build_block_order((t, h, w), self._BLOCK_SIZES, total, device)
-        local_attn_handler = self._build_window_handler((t, h, w), total, device)
-        cu_seqlens = torch.tensor([0, total], dtype=torch.int32, device=device)
-        varlen_handler = RefinerVarlenHandler(cu_seqlens_q=cu_seqlens, cu_seqlens_k=cu_seqlens, max_seqlen_q=total, max_seqlen_k=total)
-        return {
-            "refiner_packed": {
-                "coords_mapping": coords_mapping[token_order],
-                "modality_mapping": modality_mapping[token_order],
-                "varlen_handler": varlen_handler,
-                "local_attn_handler": local_attn_handler,
-                "token_order": token_order,
-                "token_restore_order": token_restore_order,
-                "video_token_num": nv,
-                "video_shape": (t, h, w),
-                "video_channel": video_channel,
-            }
-        }
-
-
-def model_fn_magi2_refiner(
-    refiner_dit: Magi2RefinerDiT,
-    refiner_latents=None,
-    prompt_embeds=None,
-    refiner_packed=None,
-    use_gradient_checkpointing=False,
-    use_gradient_checkpointing_offload=False,
-    **kwargs
-):
-    empty_audio = torch.zeros(1, 0, 64, device=refiner_latents.device, dtype=refiner_latents.dtype)
-    x = pack_tokens(refiner_latents, empty_audio, prompt_embeds)
-    x = x[refiner_packed["token_order"]]
-    output = refiner_dit(
-        x,
-        refiner_packed["coords_mapping"],
-        refiner_packed["modality_mapping"],
-        refiner_packed["varlen_handler"],
-        refiner_packed["local_attn_handler"],
-        use_gradient_checkpointing=use_gradient_checkpointing,
-        use_gradient_checkpointing_offload=use_gradient_checkpointing_offload
-    )
-    output = output[refiner_packed["token_restore_order"]]
-    nv = refiner_packed["video_token_num"]
-    t, h, w = refiner_packed["video_shape"]
-    video = rearrange(output[:nv, : refiner_packed["video_channel"]], "(t h w) c -> c t h w", t=t, h=h, w=w).unsqueeze(0)
-    return video.float()
+def model_fn_magi2(dit, latents, audio_latents, packed_text, coords, modality, valid, timestep, audio_timestep,
+                         first_frame_latents=None, reference_rows=(), **kwargs):
+    channels, t, h, w = latents.shape
+    n_video, n_audio = t * h * w, audio_latents.shape[0]
+    x = latents.new_zeros(coords.shape[0], 64)
+    x[:n_video, :channels] = latents.flatten(1).T
+    x[n_video:n_video + n_audio] = audio_latents
+    start = valid - sum(len(rows) for rows in reference_rows)
+    for rows in reference_rows:
+        x[start:start + len(rows), :rows.shape[1]] = rows
+        start += len(rows)
+    times = x.new_zeros(coords.shape[0])
+    times[:n_video] = timestep.to(x.device) / 1000.0
+    if first_frame_latents is not None:
+        times[:h * w] = 0
+    times[n_video:n_video + n_audio] = audio_timestep.to(x.device) / 1000.0
+    freqs = torch.exp(-math.log(10000) * torch.arange(32, dtype=torch.float32, device=x.device) / 32)
+    args = (times * 1000)[:, None] * freqs[None]
+    time_features = torch.cat([args.cos(), args.sin()], dim=-1)
+    time_features[valid:] = 0
+    out = dit(x, packed_text, coords, modality, time_features, valid)
+    video = out[:n_video, :channels].reshape(t, h, w, channels).permute(3, 0, 1, 2)
+    return video, out[n_video:n_video + n_audio]

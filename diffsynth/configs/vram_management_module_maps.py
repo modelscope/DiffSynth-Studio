@@ -664,6 +664,8 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
         "torch.nn.Linear": "diffsynth.core.vram.layers.AutoWrappedLinear",
         "torch.nn.Embedding": "diffsynth.core.vram.layers.AutoWrappedModule",
         "torch.nn.Conv1d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.Conv3d": "diffsynth.core.vram.layers.AutoWrappedModule",
+        "torch.nn.LayerNorm": "diffsynth.core.vram.layers.AutoWrappedModule",
         "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5RMSNorm": "diffsynth.core.vram.layers.AutoWrappedModule",
         "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5RMSNormGated": "diffsynth.core.vram.layers.AutoWrappedModule",
         "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5GatedDeltaNet": "diffsynth.core.vram.layers.AutoWrappedNonRecurseModule",
@@ -684,6 +686,14 @@ VRAM_MANAGEMENT_MODULE_MAPS = {
         "diffsynth.models.magi2_refiner_dit.NativeMoELinear": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "diffsynth.models.magi2_refiner_dit.MultiModalityRMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
         "diffsynth.models.magi2_refiner_dit.ElementWiseFourierEmbed": "diffsynth.core.vram.layer_fast.FastAutoWrappedNonRecurseModule",
+    },
+    "diffsynth.models.magi2_dit.Magi2Transformer": {
+        "diffsynth.models.magi2_dit.FP32Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.magi2_dit.GroupedLinear": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.magi2_dit.RMSNorm": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.magi2_dit.HyperConnection": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.magi2_dit.Attention": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
+        "diffsynth.models.magi2_dit.MultiHeadMoE": "diffsynth.core.vram.layer_fast.FastAutoWrappedModule",
     },
     "diffsynth.models.magi2_preview_dit.Magi2PreviewDiT": {
         "torch.nn.Linear": "diffsynth.core.vram.layer_fast.FastAutoWrappedLinear",
