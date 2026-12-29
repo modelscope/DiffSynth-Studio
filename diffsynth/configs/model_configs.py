@@ -1988,6 +1988,20 @@ fibo_series = [
 
 magi2_series = [
     {
+        # Example: ModelConfig(model_id="sand-ai/MAGI-2", origin_file_pattern="model-*.safetensors")
+        "model_hash": "c0e36553e09767a393b8ce3b5732bca6",
+        "model_name": "magi2_dit",
+        "model_class": "diffsynth.models.magi2_dit.Magi2Transformer",
+        "load_checkpoint_dtype": True,
+    },
+    {
+        # Example: ModelConfig(model_id="earlab/EAR_VAE", origin_file_pattern="pretrained_weight/ear_vae_44k.pyt")
+        "model_hash": "eb7e055570d76d01056718506e282858",
+        "model_name": "magi2_ear_vae",
+        "model_class": "diffsynth.models.magi2_ear_vae.EAR_VAE",
+        "load_checkpoint_dtype": True,
+    },
+    {
         # Example: ModelConfig(model_id="sand-ai/MAGI-2-preview", origin_file_pattern="stable-audio-open-1.0/model.safetensors")
         "model_hash": "0dba0fb808acabfe2de8cc2e9a7cd0e2",
         "model_name": "magi2_audio_vae",
