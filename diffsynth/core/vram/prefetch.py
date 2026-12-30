@@ -36,6 +36,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
+from ..device import mem_get_info
+
 _STREAM_APIS = ("Stream", "current_stream", "stream", "mem_get_info", "memory_reserved", "memory_allocated")
 
 
@@ -90,7 +92,7 @@ class PrefetchScheduler:
         nbytes = wrapper._prefetch_nbytes()
         device = wrapper.computation_device
         backend = getattr(torch, wrapper.computation_device_type)
-        free_drv, _ = backend.mem_get_info(device)
+        free_drv, _ = mem_get_info(device) if wrapper.computation_device_type == "cuda" else backend.mem_get_info(device)
         cached = backend.memory_reserved(device) - backend.memory_allocated(device)
         if free_drv + cached < nbytes:
             return None
