@@ -133,7 +133,7 @@ The input parameters for `MingImagePipeline` inference include:
 * `tile_stride`: VAE tile stride, default `64`.
 * `progress_bar_cmd`: Progress bar command, default `tqdm`.
 
-The model outputs RGBA four-channel images (transparent background supported). When VRAM is insufficient, refer to [VRAM Management](../Pipeline_Usage/VRAM_Management.md) to enable offload and quantization.
+The model outputs RGBA four-channel images (transparent background supported). When VRAM is insufficient, refer to [VRAM Management](../Pipeline_Usage/VRAM_management.md) to enable offload and quantization.
 
 ## Model Training
 
