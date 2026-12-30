@@ -146,6 +146,8 @@ Also record cumulative DiT time and end-to-end time. Compare images pixel-wise (
 ### 3.2 Writing the Recipe
 
 ```python
+import torch
+
 from ..core.distributed import sequence_parallel_recipe
 
 @sequence_parallel_recipe(

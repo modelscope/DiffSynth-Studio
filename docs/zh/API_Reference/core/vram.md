@@ -80,6 +80,8 @@ Tensor 由 `diffsynth.core.vram.safetensors_io` 读取：它用 `pread` 解析�
 子类**必须**以 property 实现 `dtype_guarded_tensor_names`（基类原型直接抛 `NotImplementedError`），返回受保护的属性名；支持点路径（如 `"res_blocks.0.conv1.weight"`，按属性链解析）。mixin 须放在 `nn.Module` 基类之前：
 
 ```python
+import torch.nn as nn
+
 from diffsynth.core.vram import DtypeGuardMixin
 
 class Router(DtypeGuardMixin, nn.Module):

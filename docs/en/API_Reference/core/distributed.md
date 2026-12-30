@@ -170,6 +170,8 @@ Both are wrapped as `autograd.Function` and can be used in training; with a sing
 `sequence_parallel_recipe` is the only parallel code a model needs to write. It is a class decorator:
 
 ```python
+import torch
+
 from diffsynth.core.distributed import sequence_parallel_recipe
 
 @sequence_parallel_recipe(
