@@ -40,4 +40,4 @@ Minimum own-weight byte size for a module to participate in asynchronous prefetc
 
 ## `DIFFSYNTH_DOWNLOAD_SOURCE`
 
-Remote model download source. Can be set to `modelscope` or `huggingface` to control the source of model downloads. Default value is `modelscope`.
+Download source for models and training datasets specified with `--dataset_id`. Set to `modelscope` (default) or `huggingface`.

@@ -1,6 +1,5 @@
 from .operators import *
 import torch, json, os
-from modelscope import dataset_snapshot_download
 
 
 class UnifiedDataset(torch.utils.data.Dataset):
@@ -31,7 +30,15 @@ class UnifiedDataset(torch.utils.data.Dataset):
         if dataset_id is not None:
             if base_path is not None:
                 raise ValueError(f"`dataset_id` and `dataset_base_path` cannot be enabled at the same time.")
-            dataset_path = dataset_snapshot_download(dataset_id)
+            download_source = os.getenv("DIFFSYNTH_DOWNLOAD_SOURCE", "modelscope").lower()
+            if download_source == "modelscope":
+                from modelscope import dataset_snapshot_download
+                dataset_path = dataset_snapshot_download(dataset_id)
+            elif download_source == "huggingface":
+                from huggingface_hub import snapshot_download as hf_snapshot_download
+                dataset_path = hf_snapshot_download(dataset_id, repo_type="dataset")
+            else:
+                raise ValueError("`DIFFSYNTH_DOWNLOAD_SOURCE` should be `modelscope` or `huggingface`.")
             metadata_path = os.path.join(dataset_path, metadata_path)
             base_path = os.path.dirname(metadata_path)
         return base_path, metadata_path
