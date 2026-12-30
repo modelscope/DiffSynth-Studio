@@ -3,7 +3,7 @@ import torch.nn as nn
 from typing import Tuple, Optional, Union, List
 from einops import rearrange
 from ..core.attention import attention_forward
-from ..core.distributed import current_sequence_parallel_state, sequence_parallel_recipe
+from ..core.distributed import current_sequence_parallel_state, parallel_context, sequence_parallel_recipe
 from .general_modules import TimestepEmbeddings, RMSNorm, AdaLayerNorm
 
 class ApproximateGELU(nn.Module):
@@ -503,8 +503,19 @@ class QwenImageTransformerBlock(nn.Module):
         modulate_index: Optional[List[int]] = None,
         kv_cache = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        if current_sequence_parallel_state() is not None and (attention_mask is not None or kv_cache is not None):
+        sp_state = current_sequence_parallel_state()
+        if sp_state is not None and (attention_mask is not None or kv_cache is not None):
             raise NotImplementedError("Qwen-Image sequence parallelism does not support attention masks or KV caches")
+
+        if sp_state is not None and (sp_state.paddings["text"] or sp_state.paddings["image"]):
+            # Ulysses gathers [text shard, image shard] for each rank in order.
+            world_size = parallel_context.get_sequence_world_size()
+            masks = []
+            for name in ("text", "image"):
+                length = sp_state.local_lengths[name] * world_size
+                valid = torch.arange(length, device=image.device) < length - sp_state.paddings[name]
+                masks.append(valid.reshape(world_size, -1))
+            attention_mask = torch.cat(masks, dim=1).reshape(1, 1, 1, -1)
 
         img_mod_attn, img_mod_mlp = self.img_mod(temb).chunk(2, dim=-1)  # [B, 3*dim] each
         if modulate_index is not None:
