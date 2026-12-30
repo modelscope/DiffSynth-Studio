@@ -1728,6 +1728,8 @@ def model_fn_wan_video(
             pad_shape = chunks[0].shape[1] - chunks[-1].shape[1]
             chunks = [torch.nn.functional.pad(chunk, (0, 0, 0, chunks[0].shape[1]-chunk.shape[1]), value=0) for chunk in chunks]
             x = chunks[get_sequence_parallel_rank()]
+    else:
+        freqs = torch.view_as_real(freqs)
 
     if vace_context is not None:
         vace_hints = vace(

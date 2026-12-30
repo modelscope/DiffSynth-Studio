@@ -65,17 +65,22 @@ def precompute_freqs_cis(dim: int, end: int = 1024, theta: float = 10000.0):
     freqs = 1.0 / (theta ** (torch.arange(0, dim, 2)
                    [: (dim // 2)].double() / dim))
     freqs = torch.outer(torch.arange(end, device=freqs.device), freqs)
-    freqs_cis = torch.polar(torch.ones_like(freqs), freqs)  # complex64
+    freqs_cis = torch.polar(torch.ones_like(freqs), freqs).to(torch.complex64)
     return freqs_cis
 
 
 def rope_apply(x, freqs, num_heads):
-    x = rearrange(x, "b s (n d) -> b s n d", n=num_heads)
-    x_out = torch.view_as_complex(x.to(torch.float64).reshape(
-        x.shape[0], x.shape[1], x.shape[2], -1, 2))
-    freqs = freqs.to(torch.complex64) if freqs.device.type == "npu" else freqs
-    x_out = torch.view_as_real(x_out * freqs).flatten(2)
-    return x_out.to(x.dtype)
+    x_dtype = x.dtype
+    b, s, _ = x.shape
+    x_real, x_imag = x.float().reshape(b, s, num_heads, -1, 2).unbind(-1)
+    if freqs.is_complex():
+        cos = freqs.real.float()
+        sin = freqs.imag.float()
+    else:
+        cos, sin = freqs.float().unbind(-1)
+    out_real = x_real * cos - x_imag * sin
+    out_imag = x_real * sin + x_imag * cos
+    return torch.stack([out_real, out_imag], dim=-1).flatten(2).to(x_dtype)
 
 
 def set_to_torch_norm(models):
@@ -518,6 +523,7 @@ class WanModel(torch.nn.Module):
             self.freqs[1][:h].view(1, h, 1, -1).expand(f, h, w, -1),
             self.freqs[2][:w].view(1, 1, w, -1).expand(f, h, w, -1)
         ], dim=-1).reshape(f * h * w, 1, -1).to(x.device)
+        freqs = torch.view_as_real(freqs)
 
         for block in self.blocks:
             if self.training:
