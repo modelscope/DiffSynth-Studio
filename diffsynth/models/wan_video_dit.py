@@ -141,7 +141,8 @@ class SelfAttention(nn.Module):
 
 
 class CrossAttention(nn.Module):
-    def __init__(self, dim: int, num_heads: int, eps: float = 1e-6, has_image_input: bool = False):
+    def __init__(self, dim: int, num_heads: int, eps: float = 1e-6, has_image_input: bool = False,
+                 image_context_length: int = 257):
         super().__init__()
         self.dim = dim
         self.num_heads = num_heads
@@ -154,6 +155,7 @@ class CrossAttention(nn.Module):
         self.norm_q = RMSNorm(dim, eps=eps)
         self.norm_k = RMSNorm(dim, eps=eps)
         self.has_image_input = has_image_input
+        self.image_context_length = image_context_length
         if has_image_input:
             self.k_img = nn.Linear(dim, dim)
             self.v_img = nn.Linear(dim, dim)
@@ -163,8 +165,8 @@ class CrossAttention(nn.Module):
 
     def forward(self, x: torch.Tensor, y: torch.Tensor):
         if self.has_image_input:
-            img = y[:, :257]
-            ctx = y[:, 257:]
+            img = y[:, :self.image_context_length]
+            ctx = y[:, self.image_context_length:]
         else:
             ctx = y
         q = self.norm_q(self.q(x))
@@ -192,7 +194,8 @@ class GateModule(nn.Module):
     no_exchange_modules=("cross_attn",),
 )
 class DiTBlock(nn.Module):
-    def __init__(self, has_image_input: bool, dim: int, num_heads: int, ffn_dim: int, eps: float = 1e-6):
+    def __init__(self, has_image_input: bool, dim: int, num_heads: int, ffn_dim: int, eps: float = 1e-6,
+                 image_context_length: int = 257):
         super().__init__()
         self.dim = dim
         self.num_heads = num_heads
@@ -200,7 +203,7 @@ class DiTBlock(nn.Module):
 
         self.self_attn = SelfAttention(dim, num_heads, eps)
         self.cross_attn = CrossAttention(
-            dim, num_heads, eps, has_image_input=has_image_input)
+            dim, num_heads, eps, has_image_input=has_image_input, image_context_length=image_context_length)
         self.norm1 = nn.LayerNorm(dim, eps=eps, elementwise_affine=False)
         self.norm2 = nn.LayerNorm(dim, eps=eps, elementwise_affine=False)
         self.norm3 = nn.LayerNorm(dim, eps=eps)
@@ -379,7 +382,8 @@ class WanModel(torch.nn.Module):
         self.time_projection = nn.Sequential(
             nn.SiLU(), nn.Linear(dim, dim * 6))
         self.blocks = nn.ModuleList([
-            DiTBlock(has_image_input, dim, num_heads, ffn_dim, eps)
+            DiTBlock(has_image_input, dim, num_heads, ffn_dim, eps,
+                     image_context_length=514 if has_image_pos_emb else 257)
             for _ in range(num_layers)
         ])
         self.head = Head(dim, out_dim, patch_size, eps)
