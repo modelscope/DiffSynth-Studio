@@ -377,6 +377,9 @@ class AutoWrappedLinear(torch.nn.Linear, AutoTorchModule, LoRAHotLoadMixin):
         else:
             self.disk_offload = False
     
+    _rowwise_fp8_supported: dict = {}
+    _fp8_unit_scales: dict = {}
+
     def fp8_linear(
         self,
         input: torch.Tensor,
@@ -386,30 +389,70 @@ class AutoWrappedLinear(torch.nn.Linear, AutoTorchModule, LoRAHotLoadMixin):
         device = input.device
         origin_dtype = input.dtype
         origin_shape = input.shape
-        input = input.reshape(-1, origin_shape[-1])
+        input_2d = input.reshape(-1, origin_shape[-1])
+        m, k = input_2d.shape
+        n = weight.shape[0]
 
-        x_max = torch.max(torch.abs(input), dim=-1, keepdim=True).values
+        # torch._scaled_mm requires CUDA tensors with M, K, N divisible by 16.
+        if not input_2d.is_cuda or (m % 16 != 0) or (k % 16 != 0) or (n % 16 != 0):
+            return torch.nn.functional.linear(
+                input,
+                weight.to(dtype=origin_dtype),
+                None if bias is None else bias.to(dtype=origin_dtype),
+            )
+
         # Use the maximum finite value defined by the selected FP8 dtype.
         fp8_max = torch.finfo(self.computation_dtype).max
-        scale_a = torch.clamp(x_max / fp8_max, min=1.0).float().to(device=device)
-        scale_b = torch.ones((weight.shape[0], 1)).to(device=device)
-        input = input / (scale_a + 1e-8)
-        input = input.to(self.computation_dtype)
-        weight = weight.to(self.computation_dtype)
+        weight_fp8 = weight if weight.dtype == self.computation_dtype else weight.to(self.computation_dtype)
         if bias is not None:
-            bias = bias.to(torch.bfloat16)
+            bias_arg = bias.to(torch.bfloat16)
+            out_dtype = torch.bfloat16
+        else:
+            bias_arg = None
+            out_dtype = origin_dtype if origin_dtype in (torch.bfloat16, torch.float16) else torch.bfloat16
 
-        result = torch._scaled_mm(
-            input.to(self.computation_dtype),
-            weight.T,
-            scale_a=scale_a,
-            scale_b=scale_b.T,
-            bias=bias,
-            out_dtype=origin_dtype,
-        )
+        rowwise_ok = AutoWrappedLinear._rowwise_fp8_supported.get(device, True)
+        if rowwise_ok:
+            x_max = torch.max(torch.abs(input_2d), dim=-1, keepdim=True).values
+            scale_a = torch.clamp(x_max / fp8_max, min=1e-6).float()
+            scale_b = torch.ones((n, 1), dtype=torch.float32, device=device)
+            input_fp8 = (input_2d / scale_a).to(self.computation_dtype)
+            try:
+                result = torch._scaled_mm(
+                    input_fp8,
+                    weight_fp8.T,
+                    scale_a=scale_a,
+                    scale_b=scale_b.T,
+                    bias=bias_arg,
+                    out_dtype=out_dtype,
+                )
+            except RuntimeError as e:
+                if "rowwise" in str(e).lower() or "scaling" in str(e).lower():
+                    AutoWrappedLinear._rowwise_fp8_supported[device] = False
+                    rowwise_ok = False
+                else:
+                    raise
+
+        if not rowwise_ok:
+            scale_a = (input_2d.abs().amax().float() / fp8_max).clamp(min=1e-6)
+            scale_b = AutoWrappedLinear._fp8_unit_scales.get(device)
+            if scale_b is None:
+                scale_b = torch.ones((), dtype=torch.float32, device=device)
+                AutoWrappedLinear._fp8_unit_scales[device] = scale_b
+            input_fp8 = (input_2d * (1.0 / scale_a).to(origin_dtype)).to(self.computation_dtype)
+            result = torch._scaled_mm(
+                input_fp8,
+                weight_fp8.T,
+                scale_a=scale_a,
+                scale_b=scale_b,
+                bias=bias_arg,
+                out_dtype=out_dtype,
+            )
+
+        if result.dtype != origin_dtype:
+            result = result.to(origin_dtype)
         new_shape = origin_shape[:-1] + result.shape[-1:]
-        result = result.reshape(new_shape)
-        return result
+        return result.reshape(new_shape)
             
     @torch._dynamo.disable
     def load_from_disk(self, torch_dtype, device, assign=True):
