@@ -67,11 +67,18 @@ def _gather_adaln_rows(table, indices):
 
 
 def _modulate_scale_shift(x, shift, scale, indices):
-    return (x * (1.0 + _gather_adaln_rows(scale, indices)) + _gather_adaln_rows(shift, indices)).to(x.dtype)
+    # Keep the modulation in the activation dtype: casting the gathered AdaLN
+    # rows to x.dtype avoids materialising (S, C) fp32 temporaries per block.
+    dtype = x.dtype
+    s = _gather_adaln_rows(scale, indices).to(dtype)
+    h = _gather_adaln_rows(shift, indices).to(dtype)
+    return x * (1.0 + s) + h
 
 
 def _modulate_gate(x, gate, other, indices):
-    return (x + _gather_adaln_rows(gate, indices) * other).to(x.dtype)
+    dtype = x.dtype
+    g = _gather_adaln_rows(gate, indices).to(dtype)
+    return x + g * other
 
 
 def _sdpa_varlen_attention(q, k, v, cu_seqlens, softmax_scale):
