@@ -287,6 +287,26 @@ class ToAbsolutePath(DataProcessingOperator):
         return os.path.join(self.base_path, data)
 
 
+def _load_audio_with_av(path, target_sr=None):
+    """NPU 环境用 PyAV 读音频，替代 torchaudio.load（torchaudio 2.10 起依赖 torchcodec）。"""
+    import av, torch
+    with av.open(path) as container:
+        if not container.streams.audio:
+            raise RuntimeError("no audio stream in %s" % path)
+        stream = container.streams.audio[0]
+        sr = int(target_sr or stream.rate)
+        resampler = av.AudioResampler(format="fltp", layout="stereo", rate=sr)
+        chunks = []
+        for frame in container.decode(stream):
+            for new in resampler.resample(frame):
+                chunks.append(torch.from_numpy(new.to_ndarray().copy()))
+        for new in resampler.resample(None):
+            chunks.append(torch.from_numpy(new.to_ndarray().copy()))
+    if not chunks:
+        raise RuntimeError("empty audio in %s" % path)
+    return torch.cat(chunks, dim=1), sr
+
+
 class LoadAudio(DataProcessingOperator):
     def __init__(self, sr=16000):
         self.sr = sr
@@ -302,8 +322,7 @@ class LoadAudioWithTorchaudio(DataProcessingOperator, FrameSamplerByRateMixin):
 
     def __init__(self, num_frames=121, time_division_factor=8, time_division_remainder=1, frame_rate=24, fix_frame_rate=True):
         FrameSamplerByRateMixin.__init__(self, num_frames, time_division_factor, time_division_remainder, frame_rate, fix_frame_rate)
-        import torchaudio
-        self.audio_loader = torchaudio.load
+        self.audio_loader = _load_audio_with_av
 
     def __call__(self, data: str):
         try:
