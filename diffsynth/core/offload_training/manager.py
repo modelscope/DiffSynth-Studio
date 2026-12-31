@@ -174,4 +174,4 @@ class OffloadTrainingManager:
     def after_backward(self):
         for unit in self.units:
             unit.after_backward()
-        torch.cuda.synchronize()
+        (torch.npu.synchronize() if hasattr(torch, 'npu') and torch.npu.is_available() else torch.cuda.synchronize())
