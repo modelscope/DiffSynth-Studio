@@ -240,6 +240,9 @@ modelscope download --dataset DiffSynth-Studio/diffsynth_example_dataset --local
 
 LoRA 训练脚本采用两阶段流程：先以 `--task "sft:data_process"` 预处理并缓存数据集，再以 `--task "sft:train"` 执行正式训练。之所以必须分阶段，是因为 DiT 与 Qwen3-VL 文本编码器无法同时载入单卡。LoRA 默认作用于 DiT 的 `qkv_proj,out_proj` 模块，rank 为 32。全量训练同样采用两阶段流程，第二阶段通过 [`accelerate_config_zero3.yaml`](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/minimax_h3/model_training/full/accelerate_config_zero3.yaml) 启用 DeepSpeed ZeRO-3，并以 `--trainable_models "dit"` 指定训练对象。
 
+> **注意**：使用 `--task "sft:data_process"` 预处理时，请加上 `--initialize_model_on_cpu`，并**不要**同时加 `--enable_model_cpu_offload`——后者会清空 audio VAE 中 `WarpedTensor` 包装子模块的权重，触发 `size of tensor a (2048) must match b (0)`。若单卡显存不足以同时容纳文本编码器与 VAE，请拆分到多节点或采用分阶段换入换出。
+
+
 NF4 量化版本的 LoRA 训练为单阶段流程：量化后所有组件可同时载入单卡，无需预先缓存数据集。此时必须显式指定 `--lora_target_modules`，因为量化权重在 state dict 中以打包形式存储，自动探测无法识别其形状。
 
 首尾帧引导（FL2VA）训练在 `--extra_inputs` 中追加 `input_image,end_image`，分别取训练视频的首帧与尾帧作为条件，数据集无需额外列。参考驱动（Ref2VA）训练使用 `metadata.json`，其中 `references` 字段为一组参考块，支持 `image`、`video`、`audio`、`video_audio` 四种类型：

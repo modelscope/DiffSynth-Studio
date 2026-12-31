@@ -240,6 +240,9 @@ modelscope download --dataset DiffSynth-Studio/diffsynth_example_dataset --local
 
 The LoRA training scripts use a two-stage workflow: first preprocess and cache the dataset with `--task "sft:data_process"`, then run the actual training with `--task "sft:train"`. The split is required because the DiT and the Qwen3-VL text encoder cannot be resident on one GPU at the same time. LoRA is applied to the `qkv_proj,out_proj` modules of the DiT by default, with a rank of 32. Full training follows the same two-stage workflow; its second stage enables DeepSpeed ZeRO-3 through [`accelerate_config_zero3.yaml`](https://github.com/modelscope/DiffSynth-Studio/blob/main/examples/minimax_h3/model_training/full/accelerate_config_zero3.yaml) and selects the trained model with `--trainable_models "dit"`.
 
+> **Note**: when preprocessing with `--task "sft:data_process"`, pass `--initialize_model_on_cpu` and do **not** add `--enable_model_cpu_offload` -- the latter clears the weights of `WarpedTensor` submodules in the audio VAE, causing `size of tensor a (2048) must match b (0)`. If a single device cannot hold the text encoder and the VAEs at the same time, split the preprocessing across nodes or use staged model swapping.
+
+
 LoRA training on the NF4 quantized weights is a single-stage workflow: once quantized, every component fits on one GPU, so no dataset cache is needed. In this case `--lora_target_modules` must be given explicitly, because quantized weights are stored packed in the state dict and the automatic search cannot recognise their shape.
 
 Keyframe-guided (FL2VA) training appends `input_image,end_image` to `--extra_inputs`, taking the first and last frame of the training video as conditions respectively, so the dataset needs no extra column. Reference-driven (Ref2VA) training uses `metadata.json`, whose `references` field is a list of reference blocks supporting four types -- `image`, `video`, `audio` and `video_audio`:
