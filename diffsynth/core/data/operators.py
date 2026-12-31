@@ -307,6 +307,12 @@ def _load_audio_with_av(path, target_sr=None):
     return torch.cat(chunks, dim=1), sr
 
 
+def _read_audio_pyav(path, resample=False, resample_rate=None):
+    """NPU 环境替代 read_audio：PyAV 解码 + 在 CPU 侧重采样，
+    避免 torchaudio 重采样核留在 CPU 而波形在 NPU 导致设备不匹配。"""
+    return _load_audio_with_av(path, target_sr=(resample_rate if resample else None))
+
+
 class LoadAudio(DataProcessingOperator):
     def __init__(self, sr=16000):
         self.sr = sr
@@ -351,7 +357,11 @@ class LoadPureAudioWithTorchaudio(DataProcessingOperator):
         self.resample = True if target_sample_rate is not None else False
         self.padding = padding
         from diffsynth.utils.data.audio import read_audio
-        self.audio_loader = read_audio
+        try:
+            import torch_npu  # noqa: F401
+            self.audio_loader = _read_audio_pyav
+        except Exception:
+            self.audio_loader = read_audio
 
     def __call__(self, data: str):
         try:
